@@ -193,6 +193,11 @@ class Analyzer:
             self.status |= {
                 "error": None if self.ai.configured else "The AI Platform isn't connected."
             }
+            log.info(
+                "Brain has nothing to read with: AI %s, apps: %s",
+                "connected" if self.ai.configured else "not connected",
+                ", ".join(sorted(self.settings.sources())) or "none",
+            )
             return self.status
         self.status["running"] = True
         read = added = 0
@@ -201,7 +206,9 @@ class Analyzer:
                 stamp = float(item.get("updated_at") or 0)
                 try:
                     text = await self.read(url, key, item["id"])
-                    if len(text.strip()) >= 40:
+                    if len(text.strip()) < 40:
+                        log.info("Brain skipped %s %s: almost no text", app, item["id"])
+                    else:
                         found = await self.extract(item.get("name") or "", text)
                         source = {
                             "app": app,
@@ -216,11 +223,19 @@ class Analyzer:
                     log.info("Brain couldn't read %s %s: %s", app, item.get("id"), exc)
                 except AIError as exc:
                     self.status["error"] = str(exc)
+                    log.warning("Brain's AI step failed on %s %s: %s", app, item.get("id"), exc)
                     break
             else:
                 self.status["error"] = None
         finally:
             self.status |= {"running": False, "last_run": time.time(), "read": read, "added": added}
+            log.info(
+                "Brain read %d files from %s and added %d entries%s",
+                read,
+                ", ".join(sorted(self.settings.sources())),
+                added,
+                f"; stopped: {self.status['error']}" if self.status["error"] else "",
+            )
         return self.status
 
     async def run_forever(self) -> None:
