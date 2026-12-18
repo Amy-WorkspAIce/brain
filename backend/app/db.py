@@ -117,6 +117,15 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 """
 
+STOPWORDS = set(
+    "the and are you your yours for with this that these those was were have has had does did "
+    "can could would should will may might must not but any all about what when where which who "
+    "whom whose why how hello hey there here today thanks thank please okay yes yeah good great "
+    "fine well just really very much more most some get got make made know like want need tell "
+    "give let its i'm i've you're from into out over than then them they their our his her she "
+    "him also too again new now".split()
+)
+
 LINK_TYPES = [
     ("related", "related to", "related to"),
     ("part_of", "part of", "includes"),
@@ -156,6 +165,9 @@ class Database:
                 "INSERT OR IGNORE INTO link_types (id, label, reverse, builtin) VALUES (?, ?, ?, 1)",
                 LINK_TYPES,
             )
+            columns = {r[1] for r in db.execute("PRAGMA table_info(links)")}
+            if "source" not in columns:
+                db.execute("ALTER TABLE links ADD COLUMN source TEXT")
 
     @contextmanager
     def connect(self):
@@ -214,6 +226,32 @@ class Database:
             "SELECT e.id FROM entries_fts f JOIN entries e ON e.rowid = f.rowid "
             "WHERE entries_fts MATCH ? ORDER BY bm25(entries_fts, 5.0, 1.0) LIMIT ?",
             (match, limit),
+        )
+        return [r["id"] for r in rows]
+
+    def search_any(self, query: str, limit: int = 200) -> list[str]:
+        """Entry ids matching any meaningful word of ``query`` (prefix matches), best first."""
+        words = [
+            w
+            for w in "".join(c if c.isalnum() else " " for c in query.lower()).split()
+            if len(w) > 2 and w not in STOPWORDS
+        ][:24]
+        if not words:
+            return []
+        match = " OR ".join(f'"{w}"*' for w in dict.fromkeys(words))
+        rows = self.rows(
+            "SELECT e.id FROM entries_fts f JOIN entries e ON e.rowid = f.rowid "
+            "WHERE entries_fts MATCH ? ORDER BY bm25(entries_fts, 5.0, 1.0) LIMIT ?",
+            (match, limit),
+        )
+        return [r["id"] for r in rows]
+
+    def titles_in(self, text: str, limit: int = 50) -> list[str]:
+        """Entry ids whose title appears in ``text`` (names mentioned in a message)."""
+        rows = self.rows(
+            "SELECT id FROM entries WHERE length(title) >= 3 AND instr(lower(?), lower(title)) > 0 "
+            "ORDER BY length(title) DESC LIMIT ?",
+            (text[:4000], limit),
         )
         return [r["id"] for r in rows]
 

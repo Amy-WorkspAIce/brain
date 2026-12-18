@@ -22,6 +22,7 @@ SCOPES = ScopeMap(
         ("* /api/analyze*", NEVER),
         ("GET /mcp", PUBLIC),
         ("POST /mcp", TOOLS),
+        ("POST /api/recall", "brain:read"),
         ("GET /api/*", "brain:read"),
         ("* /api/*", "brain:write"),
     ],

@@ -11,6 +11,8 @@
 """
 
 import json
+import re
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -34,6 +36,11 @@ KINDS = (
     "thing",
 )
 VISIBILITY = ("private", "public")
+SENSITIVE = re.compile(
+    r"(api[_ -]?key|password|passwd|secret|token|private key|ssh-|BEGIN [A-Z ]*PRIVATE|"
+    r"\b(?:\d[ -]*?){13,19}\b|\bhf_[A-Za-z0-9]{10,}|\bsk-[A-Za-z0-9]{10,}|\bghp_[A-Za-z0-9]{10,})",
+    re.I,
+)
 DEFAULTS = {"auto_analyze": True, "ask_first": False}
 
 _for_amy: ContextVar[bool] = ContextVar("brain_for_amy", default=False)
@@ -504,6 +511,233 @@ class Brain:
 
     def mine_or_shared(self, owner: str) -> bool:
         return owner == self.me() or (owner == SHARED and self.admin())
+
+    def sync(
+        self,
+        owner: str,
+        source: dict,
+        entries: list[dict],
+        links: list[tuple[tuple[str, str], tuple[str, str], str]],
+        visibility: str = "private",
+    ) -> dict:
+        """Make what ``source`` (e.g. Tasks) put in one brain match ``entries`` and ``links``
+        exactly: add what's new, refresh details, remove what's gone. Entries someone made
+        themselves are used for links but never changed or removed. Links are
+        ((title, kind), (title, kind), type)."""
+        app = source["app"]
+        existing = {
+            (e["title"].lower(), e["kind"]): e
+            for e in self.db.rows("SELECT * FROM entries WHERE owner = ?", (owner,))
+        }
+        added = changed = removed = 0
+        wanted: dict[tuple[str, str], dict] = {}
+        t = now()
+        for item in entries:
+            title = str(item["title"]).strip()[:200]
+            kind = kind_of(item.get("kind"))
+            details = str(item.get("details") or "").strip()[:20000]
+            if not title:
+                continue
+            key = (title.lower(), kind)
+            e = existing.get(key)
+            if e is None:
+                e = {
+                    "id": new_id(),
+                    "owner": owner,
+                    "kind": kind,
+                    "title": title,
+                    "details": details,
+                    "visibility": visibility,
+                    "status": "active",
+                    "source_app": app,
+                    "source_id": source.get("id"),
+                    "source_label": source.get("label"),
+                    "created_by": source.get("label") or app,
+                    "created_at": t,
+                    "updated_at": t,
+                }
+                self.db.insert("entries", e)
+                existing[key] = e
+                added += 1
+            elif e["source_app"] == app and e["details"] != details:
+                self.db.update("entries", e["id"], {"details": details, "updated_at": t})
+                changed += 1
+            wanted[key] = e
+        for key, e in existing.items():
+            if e["source_app"] == app and key not in wanted:
+                self.db.delete("entries", e["id"])
+                removed += 1
+        have = {
+            (lk["from_id"], lk["to_id"], lk["type"]): lk
+            for lk in self.db.rows(
+                "SELECT * FROM links WHERE owner = ? AND source = ?", (owner, app)
+            )
+        }
+        keep = set()
+        for (a_title, a_kind), (b_title, b_kind), type_ in links:
+            a = wanted.get((a_title.lower(), kind_of(a_kind)))
+            b = wanted.get((b_title.lower(), kind_of(b_kind)))
+            if a is None or b is None or a["id"] == b["id"]:
+                continue
+            key = (a["id"], b["id"], type_)
+            keep.add(key)
+            if key in have or self.db.one(
+                "SELECT 1 FROM links WHERE owner = ? AND from_id = ? AND to_id = ? AND type = ?",
+                (owner, *key),
+            ):
+                continue
+            self.db.insert(
+                "links",
+                {
+                    "id": new_id(),
+                    "owner": owner,
+                    "from_id": a["id"],
+                    "to_id": b["id"],
+                    "type": type_,
+                    "details": "",
+                    "since": None,
+                    "until": None,
+                    "visibility": visibility,
+                    "status": "active",
+                    "created_by": source.get("label") or app,
+                    "created_at": t,
+                    "updated_at": t,
+                    "source": app,
+                },
+            )
+        for key, lk in have.items():
+            if key not in keep:
+                self.db.delete("links", lk["id"])
+        if added or changed or removed:
+            counts = ((added, "added"), (changed, "updated"), (removed, "removed"))
+            parts = [f"{n} {what}" for n, what in counts if n]
+            label = source.get("label") or app
+            self.db.insert(
+                "activity",
+                {
+                    "id": new_id(),
+                    "owner": owner,
+                    "at": t,
+                    "by": source.get("label") or app,
+                    "action": "synced",
+                    "item_type": "source",
+                    "item_id": app,
+                    "summary": f"Kept in step with {label}: {', '.join(parts)}",
+                    "before": None,
+                    "after": None,
+                    "undone": 0,
+                },
+            )
+        return {"added": added, "changed": changed, "removed": removed}
+
+    def brief(self, e: dict) -> dict:
+        """An entry as Amy gets it with a message: short, and marked when it's background
+        (private shared knowledge she may use but not quote)."""
+        details = e["details"]
+        return {
+            "id": e["id"],
+            "title": e["title"],
+            "kind": e["kind"],
+            "details": details if len(details) <= 500 else details[:497] + "…",
+            "whose": "yours" if e["owner"] == self.me() else self.owner_label(e["owner"]),
+            "background": e["owner"] == SHARED and e["visibility"] == "private",
+            "updated_at": e["updated_at"],
+        }
+
+    def recall(self, query: str, limit: int = 8) -> dict:
+        """What relates to a message: entries named in it first, then word matches. Run it
+        inside ``as_amy()`` so private shared knowledge counts."""
+        out: list[dict] = []
+        seen: set[str] = set()
+        if query.strip():
+            ids = self.db.titles_in(query) + self.db.search_any(query)
+        else:
+            ids = [
+                r["id"]
+                for r in self.db.rows(
+                    "SELECT id FROM entries WHERE owner = ? AND status = 'active' "
+                    "ORDER BY updated_at DESC LIMIT ?",
+                    (self.me(), limit),
+                )
+            ]
+        for entry_id in ids:
+            if entry_id in seen or len(out) >= limit:
+                continue
+            seen.add(entry_id)
+            e = self.db.entry(entry_id)
+            if e and e["status"] == "active" and self.can_see(e):
+                out.append(self.brief(e))
+        kinds = Counter(
+            r["kind"]
+            for r in self.db.rows(
+                "SELECT kind FROM entries WHERE owner IN (?, ?) AND status = 'active'",
+                (self.me(), SHARED),
+            )
+        )
+        return {"entries": out, "total": sum(kinds.values()), "kinds": dict(kinds.most_common())}
+
+    def learn(self, found: dict, source: dict | None = None) -> list[dict]:
+        """Apply what Amy picked up in a chat to this person's brain. Returns the changes,
+        for the chat to show: [{action, text, id}]."""
+        changes: list[dict] = []
+        source = source or {"app": "ai-platform", "label": "Chat"}
+        for item in found.get("forget") or []:
+            try:
+                e = self.entry(str(item), edit=True)
+                self.forget(e["id"])
+                changes.append({"action": "removed", "text": e["title"], "id": e["id"]})
+            except BrainError:
+                continue
+        for item in found.get("update") or []:
+            details = str(item.get("details") or "").strip()
+            if not details or SENSITIVE.search(details):
+                continue
+            try:
+                e = self.update(str(item.get("id") or ""), {"details": details})
+            except BrainError:
+                continue
+            changes.append({"action": "updated", "text": f"{e['title']}: {details}", "id": e["id"]})
+        for item in found.get("add") or []:
+            title = str(item.get("title") or "").strip()
+            details = str(item.get("details") or "").strip()
+            if not title or SENSITIVE.search(f"{title} {details}"):
+                continue
+            try:
+                e = self.add(title, item.get("kind"), details, source=source)
+            except BrainError:
+                continue
+            action = "proposed" if e["status"] == "proposed" else "remembered"
+            text = f"{e['title']}: {details}" if details else e["title"]
+            changes.append({"action": action, "text": text, "id": e["id"]})
+        for item in found.get("links") or []:
+            try:
+                lk = self.link(
+                    str(item.get("from") or ""),
+                    str(item.get("to") or ""),
+                    str(item.get("type") or "related"),
+                )
+            except BrainError:
+                continue
+            a, b = self.db.entry(lk["from_id"]), self.db.entry(lk["to_id"])
+            label = lk["type"].replace("_", " ")
+            changes.append(
+                {"action": "linked", "text": f"{a['title']} {label} {b['title']}", "id": lk["id"]}
+            )
+        return [c | {"text": c["text"][:300]} for c in changes]
+
+    def import_memories(self, memories: list[dict]) -> int:
+        """The AI Platform's old Memory facts, moved into this person's brain."""
+        source = {"app": "ai-platform", "id": "memory", "label": "Chat memory"}
+        n = 0
+        for m in memories:
+            text = " ".join(str(m.get("text") or "").split())
+            if len(text) < 3 or SENSITIVE.search(text):
+                continue
+            title = text if len(text) <= 80 else text[:79].rsplit(" ", 1)[0] + "…"
+            kind = "preference" if m.get("category") == "preferences" else "fact"
+            self.add(title, kind, text if title != text else "", source=source, proposed=False)
+            n += 1
+        return n
 
     def activity(self, limit: int = 100) -> list[dict]:
         rows = self.db.rows(

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app import __version__
-from app.brain import Brain, BrainError
+from app.brain import Brain, BrainError, as_amy
 from app.security import require_api_key
 
 public = APIRouter()
@@ -223,6 +223,76 @@ class Topic(BaseModel):
 @router.put("/topics/muted")
 async def mute_topic(request: Request, body: Topic) -> list[str]:
     return _run(_brain(request).set_muted, body.topic, body.muted)
+
+
+class RecallIn(BaseModel):
+    query: str = Field(default="", max_length=8000)
+    limit: int = Field(default=8, ge=1, le=30)
+
+
+@router.post("/recall")
+async def recall(request: Request, body: RecallIn) -> dict:
+    """For the AI Platform: what Amy should know for a message, as the person she's helping."""
+    with as_amy():
+        return _brain(request).recall(body.query, body.limit)
+
+
+class LearnEntry(BaseModel):
+    title: str = Field(max_length=200)
+    kind: str | None = Field(default=None, max_length=30)
+    details: str = Field(default="", max_length=2000)
+
+
+class LearnUpdate(BaseModel):
+    id: str = Field(max_length=40)
+    details: str = Field(max_length=2000)
+
+
+class LearnLink(BaseModel):
+    from_: str = Field(alias="from", max_length=200)
+    to: str = Field(max_length=200)
+    type: str = Field(default="related", max_length=30)
+
+
+class LearnSource(BaseModel):
+    app: str = Field(default="ai-platform", max_length=40)
+    id: str | None = Field(default=None, max_length=100)
+    label: str | None = Field(default=None, max_length=200)
+
+
+class LearnIn(BaseModel):
+    add: list[LearnEntry] = Field(default=[], max_length=20)
+    update: list[LearnUpdate] = Field(default=[], max_length=20)
+    forget: list[str] = Field(default=[], max_length=20)
+    links: list[LearnLink] = Field(default=[], max_length=20)
+    source: LearnSource | None = None
+
+
+@router.post("/learn")
+async def learn(request: Request, body: LearnIn) -> dict:
+    """For the AI Platform: what Amy picked up in a chat, applied to the person's brain."""
+    found = body.model_dump(by_alias=True)
+    with as_amy():
+        changes = _brain(request).learn(found, found["source"])
+    return {"changes": changes}
+
+
+class Memory(BaseModel):
+    text: str = Field(max_length=2000)
+    category: str = Field(default="general", max_length=40)
+
+
+class ImportIn(BaseModel):
+    memories: list[Memory] = Field(max_length=5000)
+
+
+@router.post("/import/memories")
+async def import_memories(request: Request, body: ImportIn) -> dict:
+    """For the AI Platform: move someone's old Memory facts into their brain, once."""
+    with as_amy():
+        return {
+            "imported": _brain(request).import_memories([m.model_dump() for m in body.memories])
+        }
 
 
 @router.get("/activity")

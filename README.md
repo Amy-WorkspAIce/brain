@@ -12,7 +12,7 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   Private shared knowledge is for Amy to use, never to show: nobody can browse it.
 - Nobody can change someone else's entries. Admins can't read other people's private brains.
 
-## Features (v0.1)
+## Features (v0.2)
 
 - **Map**: a force-directed graph of people, projects, organizations, places and more; tap a
   node to open it, drag to pan, pinch or scroll to zoom. Works on phones.
@@ -26,9 +26,18 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
 - **Activity**: every change by you or Amy, each one undoable.
 - **Settings per person**: *Learn from my work* (on by default) and *Ask before adding* (what
   Amy learns waits for you to keep it).
+- **Learning from Tasks** (no AI needed): every 30 minutes Brain reads every project, its epics
+  and who is assigned what. It keeps a project entry, epic entries (*part of* the project) and a
+  person entry per assignee (*works on*, with what they're working on). This goes into the brain
+  of each person who can see the project in Tasks, or into public shared knowledge for projects
+  shared with everyone. Each pass replaces the last one, so nothing piles up. Entries you made
+  yourself are never changed.
 - **Learning from work** (with the AI Platform and the apps connected): every 30 minutes Brain
   reads files that changed since last time, through each app's `/api/files/{id}/text`, and
   files what it finds in the brain of the person who changed them.
+- **Amy's memory** (AI Platform 0.24+): Brain replaces the AI Platform's Memory. Before each
+  reply, the AI Platform asks Brain what relates to the message (`/api/recall`). After it,
+  Amy's learnings go to `/api/learn`. Each person's old memories are moved in once.
 - **Amy's tools (MCP)** at `/mcp`: `search_brain`, `read_entry`, `remember`, `link_entries`,
   `update_entry`, `forget_entry`, `ask_question`. With accounts, Amy works as the person she's
   helping (a hub access token), so she sees what they'd see.
@@ -54,6 +63,9 @@ All routes need `Authorization: Bearer <key or session>`.
 | GET | `/api/questions?status=open\|answered\|skipped` | `{questions, muted}`. |
 | POST | `/api/questions/{id}/answer`, `/skip` | `{answer}`; `{mute}`. |
 | PUT | `/api/topics/muted` | `{topic, muted}`. |
+| POST | `/api/recall` | `{query, limit}` → `{entries, total, kinds}`: what Amy should know for a message (includes private shared knowledge, marked `background`). |
+| POST | `/api/learn` | `{add, update, forget, links, source}`: what Amy learned in a chat → `{changes}`. |
+| POST | `/api/import/memories` | `{memories: [{text, category}]}`: the AI Platform's old Memory, moved in. |
 | GET | `/api/activity` | Your changes and Amy's; `POST /api/activity/{id}/undo`. |
 | GET/PUT | `/api/me/settings` | `{auto_analyze, ask_first}`. |
 | GET/PUT | `/api/settings` | Admins: `{ai_model}`, analysis status. |

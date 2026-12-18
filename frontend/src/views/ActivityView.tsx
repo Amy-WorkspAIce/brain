@@ -32,7 +32,7 @@ export function ActivityView({ ctx }: { ctx: Ctx }) {
               {a.shared && <span className="tag">shared</span>}
             </span>
             <span className="faint small">{when(a.at)}</span>
-            {a.action === "undid" ? null : !a.undone ? (
+            {["undid", "synced"].includes(a.action) ? null : !a.undone ? (
               <button
                 className="link small"
                 onClick={() =>

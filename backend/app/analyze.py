@@ -19,6 +19,7 @@ from amy_common.ai import AIClient, AIError
 from amy_common.identity import SERVICE, Actor, _actor
 
 from app.brain import OWNER, Brain, BrainError, as_amy
+from app.tasks_source import TasksReader
 
 log = logging.getLogger(__name__)
 
@@ -185,23 +186,40 @@ class Analyzer:
                 continue
         return added
 
+    async def sync_tasks(self) -> None:
+        """Projects, epics and who works on what, straight from Tasks (no AI needed)."""
+        source = self.settings.sources().get("tasks")
+        if source is None:
+            return
+        reader = TasksReader(self.brain, source[0], source[1], self.http)
+        try:
+            result = await reader.sync()
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.warning("Brain couldn't read Tasks: %s", exc)
+            self.status["tasks"] = {"error": str(exc)}
+            return
+        self.status["tasks"] = result | {"error": None}
+        log.info(
+            "Brain kept %d brains in step with Tasks: %d added, %d updated, %d removed",
+            result["brains"],
+            result["added"],
+            result["changed"],
+            result["removed"],
+        )
+
     async def round(self) -> dict:
-        """Read up to ``analyze_per_round`` changed files and learn from them."""
+        """Sync Tasks, then read up to ``analyze_per_round`` changed files and learn from them."""
         if self.status["running"]:
-            return self.status
-        if not self.ai.configured or not self.settings.sources():
-            self.status |= {
-                "error": None if self.ai.configured else "The AI Platform isn't connected."
-            }
-            log.info(
-                "Brain has nothing to read with: AI %s, apps: %s",
-                "connected" if self.ai.configured else "not connected",
-                ", ".join(sorted(self.settings.sources())) or "none",
-            )
             return self.status
         self.status["running"] = True
         read = added = 0
         try:
+            await self.sync_tasks()
+            if not self.ai.configured or not self.settings.sources():
+                self.status["error"] = (
+                    None if self.ai.configured else "The AI Platform isn't connected."
+                )
+                return self.status
             for app, url, key, item in (await self.changed())[: self.settings.analyze_per_round]:
                 stamp = float(item.get("updated_at") or 0)
                 try:
@@ -232,7 +250,7 @@ class Analyzer:
             log.info(
                 "Brain read %d files from %s and added %d entries%s",
                 read,
-                ", ".join(sorted(self.settings.sources())),
+                ", ".join(sorted(self.settings.sources())) or "no apps",
                 added,
                 f"; stopped: {self.status['error']}" if self.status["error"] else "",
             )
