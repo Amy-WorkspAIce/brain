@@ -1,0 +1,102 @@
+import { useEffect, useState } from "react";
+import { KINDS, when, type Entry, type Scope } from "../api";
+import type { Ctx } from "../App";
+import { Badges, KindPicker, ScopePicker } from "./common";
+import { NewEntryForm } from "./NewEntryForm";
+
+export function ListView({ ctx }: { ctx: Ctx }) {
+  const { api, onError, open, changed, touch } = ctx;
+  const [q, setQ] = useState("");
+  const [scope, setScope] = useState<Scope>("all");
+  const [kind, setKind] = useState("");
+  const [entries, setEntries] = useState<Entry[] | null>(null);
+  const [proposed, setProposed] = useState<Entry[]>([]);
+  const [adding, setAdding] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      api.entries({ q, scope, kind }).then(setEntries).catch(onError);
+    }, 200);
+    return () => clearTimeout(t);
+  }, [api, q, scope, kind, changed, onError]);
+
+  useEffect(() => {
+    api.entries({ status: "proposed" }).then(setProposed).catch(onError);
+  }, [api, changed, onError]);
+
+  return (
+    <div className="page">
+      <div className="toolbar">
+        <input type="search" placeholder="Search your brain" value={q} onChange={(e) => setQ(e.target.value)} />
+        <ScopePicker value={scope} onChange={setScope} />
+        <KindPicker value={kind} kinds={KINDS} onChange={setKind} />
+        <button className="primary" onClick={() => setAdding(true)}>
+          Add
+        </button>
+      </div>
+      {adding && (
+        <NewEntryForm
+          ctx={ctx}
+          onDone={(id) => {
+            setAdding(false);
+            if (id) open(id);
+          }}
+        />
+      )}
+      {proposed.length > 0 && (
+        <section className="card proposals">
+          <h2>Amy wants to remember</h2>
+          <p className="muted small">You asked Amy to check first. Keep what's right; forget the rest.</p>
+          {proposed.map((e) => (
+            <div key={e.id} className="proposal">
+              <button className="link" onClick={() => open(e.id)}>
+                {e.title}
+              </button>
+              <span className="muted small">{e.details.slice(0, 140)}</span>
+              <span className="actions">
+                <button
+                  className="secondary"
+                  onClick={() =>
+                    api
+                      .accept(e.id)
+                      .then(touch)
+                      .catch(onError)
+                  }
+                >
+                  Keep
+                </button>
+                <button
+                  className="link danger"
+                  onClick={() =>
+                    api
+                      .forget(e.id)
+                      .then(touch)
+                      .catch(onError)
+                  }
+                >
+                  Forget
+                </button>
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
+      {entries?.length === 0 && <p className="muted">Nothing matches.</p>}
+      <ul className="entries">
+        {entries?.map((e) => (
+          <li key={e.id}>
+            <button className="entry-row" onClick={() => open(e.id)}>
+              <span className="title">{e.title}</span>
+              <Badges e={e} />
+              {e.details && <span className="muted small clamp">{e.details}</span>}
+              <span className="faint small">
+                {when(e.updated_at)}
+                {e.source_label ? ` · from ${e.source_label}` : ""}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "id": "brain",
+  "name": "Brain",
+  "description": "What Amy knows about your people, projects and work, as a map you can browse and fix. Private by default; Amy learns from your documents and asks about what's missing.",
+  "icon": "https://raw.githubusercontent.com/Amy-WorkspAIce/brand/main/logos/amy-workspaice-app-icon-512.png",
+  "image": "ghcr.io/amy-workspaice/brain",
+  "port": 8550,
+  "health": "/health",
+  "data": "/data",
+  "key_env": "AMY_API_KEY",
+  "mcp": "/mcp",
+  "requires": {
+    "ai": { "url_env": "AMY_AI_URL", "key_env": "AMY_AI_KEY", "optional": true },
+    "docs": { "url_env": "AMY_DOCS_URL", "key_env": "AMY_DOCS_KEY", "optional": true },
+    "sheets": { "url_env": "AMY_SHEETS_URL", "key_env": "AMY_SHEETS_KEY", "optional": true },
+    "slides": { "url_env": "AMY_SLIDES_URL", "key_env": "AMY_SLIDES_KEY", "optional": true },
+    "tasks": { "url_env": "AMY_TASKS_URL", "key_env": "AMY_TASKS_KEY", "optional": true }
+  },
+  "provides": {
+    "brain": { "key_env": "AMY_API_KEY" }
+  },
+  "service_accounts": "/api/service-accounts/hub",
+  "scopes": [
+    { "id": "brain:read", "label": "Read the brain", "description": "Entries, relationships, questions and activity", "write": false },
+    { "id": "brain:write", "label": "Change the brain", "description": "Add, edit, link and forget entries; answer questions", "write": true }
+  ],
+  "features": [
+    { "id": "learning", "label": "Learning from work", "description": "Amy reads changed documents, sheets, slides and notes to fill in people's brains (needs the AI Platform)." }
+  ],
+  "available": true,
+  "identity_env": "AMY_HUB_SECRET"
+}

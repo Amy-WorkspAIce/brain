@@ -1,0 +1,260 @@
+"""SQLite storage: entries, relationships between them, questions, activity and settings.
+
+``owner`` is the account an entry belongs to, or '' for the install's shared knowledge (set by
+admins). ``visibility`` is 'private' (only the owner, and their Amy) or 'public' (everyone
+signed in here); every entry starts private. ``status`` is 'active', or 'proposed' while it
+waits for its owner to accept it (Ask before adding).
+"""
+
+import json
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS entries (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    visibility TEXT NOT NULL DEFAULT 'private',
+    status TEXT NOT NULL DEFAULT 'active',
+    source_app TEXT,
+    source_id TEXT,
+    source_label TEXT,
+    created_by TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS entries_by_owner ON entries(owner, updated_at);
+CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
+    title, details, content='entries', content_rowid='rowid'
+);
+CREATE TRIGGER IF NOT EXISTS entries_ai AFTER INSERT ON entries BEGIN
+    INSERT INTO entries_fts(rowid, title, details) VALUES (new.rowid, new.title, new.details);
+END;
+CREATE TRIGGER IF NOT EXISTS entries_ad AFTER DELETE ON entries BEGIN
+    INSERT INTO entries_fts(entries_fts, rowid, title, details)
+    VALUES ('delete', old.rowid, old.title, old.details);
+END;
+CREATE TRIGGER IF NOT EXISTS entries_au AFTER UPDATE ON entries BEGIN
+    INSERT INTO entries_fts(entries_fts, rowid, title, details)
+    VALUES ('delete', old.rowid, old.title, old.details);
+    INSERT INTO entries_fts(rowid, title, details) VALUES (new.rowid, new.title, new.details);
+END;
+CREATE TABLE IF NOT EXISTS links (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    from_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    to_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    since TEXT,
+    until TEXT,
+    visibility TEXT NOT NULL DEFAULT 'private',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_by TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS links_from ON links(from_id);
+CREATE INDEX IF NOT EXISTS links_to ON links(to_id);
+CREATE TABLE IF NOT EXISTS link_types (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    reverse TEXT NOT NULL,
+    builtin INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS questions (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    text TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    about TEXT,
+    why TEXT NOT NULL DEFAULT '',
+    weight REAL NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'open',
+    answer TEXT,
+    created_at REAL NOT NULL,
+    closed_at REAL
+);
+CREATE INDEX IF NOT EXISTS questions_by_owner ON questions(owner, status);
+CREATE TABLE IF NOT EXISTS muted_topics (
+    owner TEXT NOT NULL,
+    topic TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (owner, topic)
+);
+CREATE TABLE IF NOT EXISTS activity (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    at REAL NOT NULL,
+    by TEXT NOT NULL,
+    action TEXT NOT NULL,
+    item_type TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    before TEXT,
+    after TEXT,
+    undone INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS activity_by_owner ON activity(owner, at);
+CREATE TABLE IF NOT EXISTS person_settings (
+    owner TEXT PRIMARY KEY,
+    settings TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS seen_items (
+    app TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (app, item_id)
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+LINK_TYPES = [
+    ("related", "related to", "related to"),
+    ("part_of", "part of", "includes"),
+    ("depends_on", "depends on", "needed by"),
+    ("works_on", "works on", "worked on by"),
+    ("works_at", "works at", "employs"),
+    ("manages", "manages", "reports to"),
+    ("member_of", "member of", "has member"),
+    ("leads", "leads", "led by"),
+    ("decided_in", "decided in", "decided"),
+    ("lives_in", "lives in", "home of"),
+    ("located_in", "located in", "location of"),
+    ("family_of", "family of", "family of"),
+    ("married_to", "married to", "married to"),
+    ("dated", "dated", "dated"),
+    ("friend_of", "friend of", "friend of"),
+    ("knows", "knows", "knows"),
+    ("owns", "owns", "owned by"),
+    ("uses", "uses", "used by"),
+    ("about", "about", "subject of"),
+    ("source_of", "source of", "comes from"),
+]
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:16]
+
+
+class Database:
+    def __init__(self, path: Path):
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(SCHEMA)
+            db.executemany(
+                "INSERT OR IGNORE INTO link_types (id, label, reverse, builtin) VALUES (?, ?, ?, 1)",
+                LINK_TYPES,
+            )
+
+    @contextmanager
+    def connect(self):
+        conn = sqlite3.connect(self.path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def rows(self, sql: str, params: tuple | dict = ()) -> list[dict]:
+        with self.connect() as db:
+            return [dict(r) for r in db.execute(sql, params).fetchall()]
+
+    def one(self, sql: str, params: tuple | dict = ()) -> dict | None:
+        with self.connect() as db:
+            row = db.execute(sql, params).fetchone()
+        return dict(row) if row else None
+
+    def run(self, sql: str, params: tuple | dict = ()) -> int:
+        with self.connect() as db:
+            return db.execute(sql, params).rowcount
+
+    def entry(self, entry_id: str) -> dict | None:
+        return self.one("SELECT * FROM entries WHERE id = ?", (entry_id,))
+
+    def link(self, link_id: str) -> dict | None:
+        return self.one("SELECT * FROM links WHERE id = ?", (link_id,))
+
+    def insert(self, table: str, row: dict) -> dict:
+        cols = ", ".join(row)
+        marks = ", ".join(f":{k}" for k in row)
+        with self.connect() as db:
+            db.execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", row)
+        return row
+
+    def update(self, table: str, item_id: str, fields: dict) -> None:
+        if not fields:
+            return
+        sets = ", ".join(f"{k} = :{k}" for k in fields)
+        with self.connect() as db:
+            db.execute(f"UPDATE {table} SET {sets} WHERE id = :id", fields | {"id": item_id})
+
+    def delete(self, table: str, item_id: str) -> int:
+        return self.run(f"DELETE FROM {table} WHERE id = ?", (item_id,))
+
+    def search_ids(self, query: str, limit: int = 200) -> list[str]:
+        """Entry ids whose title or details match every word (prefix matches), best first."""
+        words = [w for w in "".join(c if c.isalnum() else " " for c in query).split() if w][:8]
+        if not words:
+            return []
+        match = " ".join(f'"{w}"*' for w in words)
+        rows = self.rows(
+            "SELECT e.id FROM entries_fts f JOIN entries e ON e.rowid = f.rowid "
+            "WHERE entries_fts MATCH ? ORDER BY bm25(entries_fts, 5.0, 1.0) LIMIT ?",
+            (match, limit),
+        )
+        return [r["id"] for r in rows]
+
+    def link_types(self) -> list[dict]:
+        return self.rows("SELECT * FROM link_types ORDER BY builtin DESC, label")
+
+    def settings(self, owner: str) -> dict:
+        row = self.one("SELECT settings FROM person_settings WHERE owner = ?", (owner,))
+        return json.loads(row["settings"]) if row else {}
+
+    def save_settings(self, owner: str, settings: dict) -> None:
+        self.run(
+            "INSERT INTO person_settings (owner, settings) VALUES (?, ?) "
+            "ON CONFLICT(owner) DO UPDATE SET settings = excluded.settings",
+            (owner, json.dumps(settings)),
+        )
+
+    def seen(self, app: str, item_id: str) -> float | None:
+        row = self.one(
+            "SELECT updated_at FROM seen_items WHERE app = ? AND item_id = ?", (app, item_id)
+        )
+        return row["updated_at"] if row else None
+
+    def mark_seen(self, app: str, item_id: str, updated_at: float) -> None:
+        self.run(
+            "INSERT INTO seen_items (app, item_id, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(app, item_id) DO UPDATE SET updated_at = excluded.updated_at",
+            (app, item_id, updated_at),
+        )
+
+    def meta(self, key: str) -> str | None:
+        row = self.one("SELECT value FROM meta WHERE key = ?", (key,))
+        return row["value"] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.run(
+            "INSERT INTO meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+
+def now() -> float:
+    return time.time()

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0A0612" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/brand/amy-workspaice-app-icon-32.png" />
+    <link rel="icon" type="image/svg+xml" href="/brand/amy-workspaice-app-icon.svg" />
+    <link rel="apple-touch-icon" href="/brand/amy-workspaice-app-icon-180.png" />
+    <title>Brain</title>
+    <script>
+      try {
+        var s = localStorage.getItem("amy.suite.hub") && JSON.parse(localStorage.getItem("amy.suite.theme") || "null");
+        var t = s ? s.theme.mode : localStorage.getItem("amy.brain.theme") || "dark";
+        if (t === "system") document.documentElement.removeAttribute("data-theme");
+        else document.documentElement.setAttribute("data-theme", t);
+        if (s && s.css) {
+          var st = document.createElement("style");
+          st.id = "amy-suite-theme";
+          st.textContent = s.css;
+          document.documentElement.appendChild(st);
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

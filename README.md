@@ -1,0 +1,76 @@
+# Brain
+
+What [Amy](https://github.com/Amy-WorkspAIce) knows about your people, projects and work, as
+a map you can browse and fix. Amy fills it in as she reads the documents, sheets, slides and
+notes you change, remembers what you tell her in chat, and asks about what's missing.
+
+## Privacy first
+
+- **Everything starts private.** A private entry is only for you, and for Amy when she's
+  helping you. Make it public when you want everyone on the install to see it.
+- **One brain per person**, plus **shared knowledge** for the whole install, kept by admins.
+  Private shared knowledge is for Amy to use, never to show: nobody can browse it.
+- Nobody can change someone else's entries. Admins can't read other people's private brains.
+
+## Features (v0.1)
+
+- **Map**: a force-directed graph of people, projects, organizations, places and more; tap a
+  node to open it, drag to pan, pinch or scroll to zoom. Works on phones.
+- **Everything**: search and filter by kind and whose knowledge (mine, shared, other people's
+  public).
+- **Entries** with details, kind, where they came from, and who added them (you or Amy).
+- **Relationships** with a type (works on, works at, leads, reports to, part of... 20 built
+  in, admins add more), notes, and since/until dates.
+- **Questions**: Amy notes what she doesn't know ("Who leads the relaunch?"). Answer, skip, or
+  stop her asking about a topic. Answers are saved to your brain.
+- **Activity**: every change by you or Amy, each one undoable.
+- **Settings per person**: *Learn from my work* (on by default) and *Ask before adding* (what
+  Amy learns waits for you to keep it).
+- **Learning from work** (with the AI Platform and the apps connected): every 30 minutes Brain
+  reads files that changed since last time, through each app's `/api/files/{id}/text`, and
+  files what it finds in the brain of the person who changed them.
+- **Amy's tools (MCP)** at `/mcp`: `search_brain`, `read_entry`, `remember`, `link_entries`,
+  `update_entry`, `forget_entry`, `ask_question`. With accounts, Amy works as the person she's
+  helping (a hub access token), so she sees what they'd see.
+- Accounts from the hub (signed in from Home), service accounts with `brain:read` and
+  `brain:write` scopes, backups.
+
+## API
+
+All routes need `Authorization: Bearer <key or session>`.
+
+| Method | Path | |
+|---|---|---|
+| GET | `/health` | `{status, version}`, no key. |
+| GET | `/api/system` | Version, AI and apps connected, who you are, counts. |
+| GET | `/api/entries?q=&kind=&scope=all\|mine\|shared\|people&status=active\|proposed` | Entries you can see. |
+| POST | `/api/entries` | `{title, kind, details, visibility, shared}`; the same title and kind merges. |
+| GET/PATCH/DELETE | `/api/entries/{id}` | One entry with its relationships; change it; forget it. |
+| POST | `/api/entries/{id}/accept` | Keep something Amy proposed. |
+| GET | `/api/graph?scope=&kind=` | `{entries, links, types}`. |
+| POST | `/api/links` | `{from, to, type, details, since, until}`: ids or titles. |
+| PATCH/DELETE | `/api/links/{id}` | Change or remove a relationship. |
+| GET/POST | `/api/link-types` | Relationship types; admins add `{label, reverse}`. |
+| GET | `/api/questions?status=open\|answered\|skipped` | `{questions, muted}`. |
+| POST | `/api/questions/{id}/answer`, `/skip` | `{answer}`; `{mute}`. |
+| PUT | `/api/topics/muted` | `{topic, muted}`. |
+| GET | `/api/activity` | Your changes and Amy's; `POST /api/activity/{id}/undo`. |
+| GET/PUT | `/api/me/settings` | `{auto_analyze, ask_first}`. |
+| GET/PUT | `/api/settings` | Admins: `{ai_model}`, analysis status. |
+| GET/POST | `/api/analyze` | Admins: status, or read new work now. |
+| POST | `/mcp` | MCP (Streamable HTTP, JSON responses). |
+
+## Develop
+
+```bash
+cd backend && pip install -e ".[dev]" && ruff check . && ruff format --check . && pytest
+AMY_DATA_DIR=./data AMY_API_KEY=dev AMY_STATIC_DIR=../frontend/dist uvicorn app.main:create_app --factory --port 8550
+cd frontend && npm ci && npm run dev
+```
+
+The dev server proxies `/api`, `/health` and `/mcp` to port 8550. Decision: strategy AMY-124.
+
+## License
+
+[AGPL-3.0-or-later](LICENSE). You may self-host, modify, and redistribute it. If you
+offer a modified version to users over a network, you must publish your changes.

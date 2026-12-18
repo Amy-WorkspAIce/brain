@@ -1,0 +1,219 @@
+const PREFIX = "amy.brain.";
+
+function storageGet(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function storageSet(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    return;
+  }
+}
+
+export const getApiKey = () => storageGet(`${PREFIX}apiKey`);
+export const setApiKey = (key: string) => storageSet(`${PREFIX}apiKey`, key);
+
+/** The hub's Open button (or Home) signs you in after "#": "amy-id=" a short-lived token naming
+ * you, exchanged here for a session, or "amy-key=" the app's key. Returns an error to show, or "". */
+export async function takeKeyFromUrl(): Promise<string> {
+  const hash = window.location.hash;
+  const id = hash.match(/amy-id=([^&]+)/);
+  const key = hash.match(/amy-key=([^&]+)/);
+  if (!id && !key) return "";
+  history.replaceState(null, "", window.location.pathname + window.location.search);
+  if (key) {
+    setApiKey(decodeURIComponent(key[1]));
+    return "";
+  }
+  try {
+    const resp = await fetch("/api/auth/hub", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: decodeURIComponent(id![1]) }),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) return `Couldn't sign you in: ${body.detail ?? resp.statusText}. Open it again from Home.`;
+    setApiKey(body.session);
+    return "";
+  } catch {
+    return "Couldn't sign you in. Open it again from Home.";
+  }
+}
+
+export class AuthError extends Error {}
+
+export type Visibility = "private" | "public";
+export type Scope = "all" | "mine" | "shared" | "people";
+
+export type Entry = {
+  id: string;
+  owner: string;
+  owner_name: string;
+  kind: string;
+  title: string;
+  details: string;
+  visibility: Visibility;
+  status: "active" | "proposed";
+  source_app: string | null;
+  source_id: string | null;
+  source_label: string | null;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+  shared: boolean;
+  mine: boolean;
+  can_edit: boolean;
+};
+
+export type Link = {
+  id: string;
+  owner: string;
+  owner_name: string;
+  from_id: string;
+  to_id: string;
+  type: string;
+  details: string;
+  since: string | null;
+  until: string | null;
+  visibility: Visibility;
+  status: string;
+  created_by: string;
+  can_edit: boolean;
+};
+
+export type LinkType = { id: string; label: string; reverse: string; builtin: number };
+export type EntryDetail = Entry & {
+  links: (Link & { direction: "in" | "out"; other: { id: string; title: string; kind: string } })[];
+};
+export type Graph = { entries: Entry[]; links: Link[]; types: LinkType[] };
+
+export type Question = {
+  id: string;
+  text: string;
+  topic: string;
+  about: string | null;
+  why: string;
+  weight: number;
+  status: string;
+  answer: string | null;
+  created_at: number;
+};
+
+export type Activity = {
+  id: string;
+  owner: string;
+  at: number;
+  by: string;
+  action: string;
+  item_type: string;
+  item_id: string;
+  summary: string;
+  undone: boolean;
+  shared: boolean;
+};
+
+export type SystemInfo = {
+  version: string;
+  ai: boolean;
+  sources: string[];
+  accounts: boolean;
+  me: { username: string; admin: boolean } | null;
+  admin: boolean;
+  counts: Record<string, number>;
+};
+
+export type MySettings = { auto_analyze: boolean; ask_first: boolean };
+export type Analysis = {
+  running: boolean;
+  last_run: number | null;
+  read: number;
+  added: number;
+  error: string | null;
+  [k: string]: unknown;
+};
+export type AppSettings = { ai_model: string; analysis: Analysis; sources: string[] };
+
+export type NewEntry = { title: string; kind?: string; details?: string; shared?: boolean; visibility?: Visibility };
+
+export class Api {
+  constructor(private key: string) {}
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const json = typeof init.body === "string";
+    const resp = await fetch(path, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${this.key}`,
+        ...(json ? { "Content-Type": "application/json" } : {}),
+        ...init.headers,
+      },
+    });
+    if (resp.status === 401) throw new AuthError("You're signed out. Open Brain again from Home.");
+    if (!resp.ok) {
+      let detail: unknown = await resp.text();
+      try {
+        detail = JSON.parse(detail as string).detail ?? detail;
+      } catch {
+        detail = detail || resp.statusText;
+      }
+      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    }
+    return (resp.status === 204 ? undefined : await resp.json()) as T;
+  }
+
+  private send<T>(path: string, method: string, body?: unknown) {
+    return this.request<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+  }
+
+  system = () => this.request<SystemInfo>("/api/system");
+  entries = (p: { q?: string; kind?: string; scope?: Scope; status?: "active" | "proposed" } = {}) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(p)) if (v) qs.set(k, v);
+    return this.request<Entry[]>(`/api/entries?${qs}`);
+  };
+  graph = (scope: Scope, kind = "") =>
+    this.request<Graph>(`/api/graph?scope=${scope}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}`);
+  entry = (id: string) => this.request<EntryDetail>(`/api/entries/${id}`);
+  addEntry = (e: NewEntry) => this.send<Entry>("/api/entries", "POST", e);
+  updateEntry = (id: string, patch: Partial<Pick<Entry, "title" | "kind" | "details" | "visibility">>) =>
+    this.send<Entry>(`/api/entries/${id}`, "PATCH", patch);
+  forget = (id: string) => this.send<void>(`/api/entries/${id}`, "DELETE");
+  accept = (id: string) => this.send<Entry>(`/api/entries/${id}/accept`, "POST");
+  linkTypes = () => this.request<LinkType[]>("/api/link-types");
+  addLinkType = (label: string, reverse: string) => this.send<LinkType>("/api/link-types", "POST", { label, reverse });
+  addLink = (l: { from: string; to: string; type: string; details?: string; since?: string; until?: string }) =>
+    this.send<Link>("/api/links", "POST", l);
+  updateLink = (id: string, patch: Partial<Pick<Link, "type" | "details" | "since" | "until" | "visibility">>) =>
+    this.send<Link>(`/api/links/${id}`, "PATCH", patch);
+  unlink = (id: string) => this.send<void>(`/api/links/${id}`, "DELETE");
+  questions = (status: "open" | "answered" | "skipped" = "open") =>
+    this.request<{ questions: Question[]; muted: string[] }>(`/api/questions?status=${status}`);
+  answer = (id: string, answer: string) => this.send<{ answered: boolean; entry: string }>(`/api/questions/${id}/answer`, "POST", { answer });
+  skip = (id: string, mute = false) => this.send<{ skipped: boolean; muted: boolean }>(`/api/questions/${id}/skip`, "POST", { mute });
+  setMuted = (topic: string, muted: boolean) => this.send<string[]>("/api/topics/muted", "PUT", { topic, muted });
+  activity = () => this.request<Activity[]>("/api/activity");
+  undo = (id: string) => this.send<{ undone: boolean }>(`/api/activity/${id}/undo`, "POST");
+  mySettings = () => this.request<MySettings>("/api/me/settings");
+  saveMySettings = (s: Partial<MySettings>) => this.send<MySettings>("/api/me/settings", "PUT", s);
+  settings = () => this.request<AppSettings>("/api/settings");
+  saveSettings = (s: { ai_model: string }) => this.send<AppSettings>("/api/settings", "PUT", s);
+  analyzeNow = () => this.send<Analysis>("/api/analyze", "POST");
+  signOut = () => this.send<void>("/api/auth/sign-out", "POST").catch(() => undefined);
+}
+
+export function when(ts: number): string {
+  const d = new Date(ts * 1000);
+  const diff = Date.now() - d.getTime();
+  if (diff < 60_000) return "just now";
+  if (diff < 3_600_000) return `${Math.round(diff / 60_000)} min ago`;
+  if (diff < 86_400_000) return `${Math.round(diff / 3_600_000)} h ago`;
+  return d.toLocaleDateString();
+}
+
+export const KINDS = ["person", "project", "organization", "place", "event", "fact", "preference", "decision", "howto", "topic", "thing"];

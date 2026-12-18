@@ -1,0 +1,290 @@
+"""Brain's web API (``/api``) and the MCP endpoint (``/mcp``)."""
+
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from app import __version__
+from app.brain import Brain, BrainError
+from app.security import require_api_key
+
+public = APIRouter()
+router = APIRouter(prefix="/api", dependencies=[Depends(require_api_key)])
+mcp = APIRouter(dependencies=[Depends(require_api_key)])
+
+Visibility = Literal["private", "public"]
+
+
+def _brain(request: Request) -> Brain:
+    return request.app.state.brain
+
+
+def _run(fn, *args, **kw):
+    try:
+        return fn(*args, **kw)
+    except BrainError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+def _admin(request: Request) -> None:
+    if not _brain(request).admin():
+        raise HTTPException(403, "Only admins can do that.")
+
+
+@public.get("/health")
+async def health() -> dict:
+    return {"status": "ok", "version": __version__}
+
+
+@router.get("/system")
+async def system(request: Request) -> dict:
+    b = _brain(request)
+    s = request.app.state.settings
+    me = b.actor()
+    return {
+        "version": __version__,
+        "ai": bool(s.ai_url and s.ai_key),
+        "sources": sorted(s.sources()),
+        "accounts": bool(s.hub_secret),
+        "me": {"username": me.username, "admin": me.admin} if me else None,
+        "admin": b.admin(),
+        "counts": b.counts(),
+    }
+
+
+class NewEntry(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    kind: str | None = Field(default=None, max_length=30)
+    details: str = Field(default="", max_length=20000)
+    shared: bool = False
+    visibility: Visibility = "private"
+
+
+class EntryPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    kind: str | None = Field(default=None, max_length=30)
+    details: str | None = Field(default=None, max_length=20000)
+    visibility: Visibility | None = None
+
+
+@router.get("/entries")
+async def entries(
+    request: Request,
+    q: str = "",
+    kind: str | None = None,
+    scope: str = "all",
+    status: Literal["active", "proposed"] = "active",
+    limit: int = 500,
+) -> list[dict]:
+    return _brain(request).visible(q[:200], kind, scope, max(1, min(limit, 2000)), status)
+
+
+@router.post("/entries", status_code=201)
+async def add_entry(request: Request, body: NewEntry) -> dict:
+    return _run(
+        _brain(request).add,
+        body.title,
+        body.kind,
+        body.details,
+        body.shared,
+        body.visibility,
+        proposed=False,
+    )
+
+
+@router.get("/entries/{entry_id}")
+async def get_entry(request: Request, entry_id: str) -> dict:
+    return _run(_brain(request).detail, entry_id)
+
+
+@router.patch("/entries/{entry_id}")
+async def change_entry(request: Request, entry_id: str, body: EntryPatch) -> dict:
+    return _run(_brain(request).update, entry_id, body.model_dump())
+
+
+@router.delete("/entries/{entry_id}", status_code=204)
+async def forget_entry(request: Request, entry_id: str) -> Response:
+    _run(_brain(request).forget, entry_id)
+    return Response(status_code=204)
+
+
+@router.post("/entries/{entry_id}/accept")
+async def accept_entry(request: Request, entry_id: str) -> dict:
+    return _run(_brain(request).accept, entry_id)
+
+
+@router.get("/graph")
+async def graph(request: Request, q: str = "", kind: str | None = None, scope: str = "all") -> dict:
+    return _brain(request).graph(q[:200], kind, scope)
+
+
+class NewLink(BaseModel):
+    from_: str = Field(alias="from", min_length=1, max_length=200)
+    to: str = Field(min_length=1, max_length=200)
+    type: str = Field(default="related", max_length=30)
+    details: str = Field(default="", max_length=2000)
+    since: str | None = Field(default=None, max_length=20)
+    until: str | None = Field(default=None, max_length=20)
+    visibility: Visibility = "private"
+
+
+class LinkPatch(BaseModel):
+    type: str | None = Field(default=None, max_length=30)
+    details: str | None = Field(default=None, max_length=2000)
+    since: str | None = Field(default=None, max_length=20)
+    until: str | None = Field(default=None, max_length=20)
+    visibility: Visibility | None = None
+
+
+@router.post("/links", status_code=201)
+async def add_link(request: Request, body: NewLink) -> dict:
+    return _run(
+        _brain(request).link,
+        body.from_,
+        body.to,
+        body.type,
+        body.details,
+        body.since,
+        body.until,
+        body.visibility,
+    )
+
+
+@router.patch("/links/{link_id}")
+async def change_link(request: Request, link_id: str, body: LinkPatch) -> dict:
+    return _run(_brain(request).update_link, link_id, body.model_dump(exclude_unset=True))
+
+
+@router.delete("/links/{link_id}", status_code=204)
+async def remove_link(request: Request, link_id: str) -> Response:
+    _run(_brain(request).unlink, link_id)
+    return Response(status_code=204)
+
+
+@router.get("/link-types")
+async def link_types(request: Request) -> list[dict]:
+    return _brain(request).db.link_types()
+
+
+class NewLinkType(BaseModel):
+    label: str = Field(min_length=1, max_length=40)
+    reverse: str = Field(default="", max_length=40)
+
+
+@router.post("/link-types", status_code=201, dependencies=[Depends(_admin)])
+async def add_link_type(request: Request, body: NewLinkType) -> dict:
+    label = body.label.strip().lower()
+    type_id = "_".join(label.split())[:30]
+    db = _brain(request).db
+    if db.one("SELECT 1 FROM link_types WHERE id = ?", (type_id,)):
+        raise HTTPException(409, "That relationship type already exists.")
+    row = {
+        "id": type_id,
+        "label": label,
+        "reverse": body.reverse.strip().lower() or label,
+        "builtin": 0,
+    }
+    db.insert("link_types", row)
+    return row
+
+
+@router.get("/questions")
+async def questions(
+    request: Request, status: Literal["open", "answered", "skipped"] = "open"
+) -> dict:
+    b = _brain(request)
+    return {"questions": b.questions(status), "muted": b.muted()}
+
+
+class Answer(BaseModel):
+    answer: str = Field(min_length=1, max_length=5000)
+
+
+class Skip(BaseModel):
+    mute: bool = False
+
+
+@router.post("/questions/{qid}/answer")
+async def answer(request: Request, qid: str, body: Answer) -> dict:
+    return _run(_brain(request).answer, qid, body.answer)
+
+
+@router.post("/questions/{qid}/skip")
+async def skip(request: Request, qid: str, body: Skip) -> dict:
+    return _run(_brain(request).skip, qid, body.mute)
+
+
+class Topic(BaseModel):
+    topic: str = Field(min_length=1, max_length=60)
+    muted: bool = True
+
+
+@router.put("/topics/muted")
+async def mute_topic(request: Request, body: Topic) -> list[str]:
+    return _run(_brain(request).set_muted, body.topic, body.muted)
+
+
+@router.get("/activity")
+async def activity(request: Request, limit: int = 100) -> list[dict]:
+    return _brain(request).activity(max(1, min(limit, 500)))
+
+
+@router.post("/activity/{activity_id}/undo")
+async def undo(request: Request, activity_id: str) -> dict:
+    return _run(_brain(request).undo, activity_id)
+
+
+class PersonSettings(BaseModel):
+    auto_analyze: bool | None = None
+    ask_first: bool | None = None
+
+
+@router.get("/me/settings")
+async def my_settings(request: Request) -> dict:
+    return _brain(request).settings()
+
+
+@router.put("/me/settings")
+async def save_my_settings(request: Request, body: PersonSettings) -> dict:
+    return _brain(request).save_settings(body.model_dump())
+
+
+@router.get("/settings", dependencies=[Depends(_admin)])
+async def settings(request: Request) -> dict:
+    b = _brain(request)
+    return {
+        "ai_model": b.db.meta("ai_model") or "",
+        "analysis": request.app.state.analyzer.status,
+        "sources": sorted(request.app.state.settings.sources()),
+    }
+
+
+class AppSettings(BaseModel):
+    ai_model: str = Field(default="", max_length=200)
+
+
+@router.put("/settings", dependencies=[Depends(_admin)])
+async def save_settings(request: Request, body: AppSettings) -> dict:
+    _brain(request).db.set_meta("ai_model", body.ai_model.strip())
+    return await settings(request)
+
+
+@router.get("/analyze", dependencies=[Depends(_admin)])
+async def analysis(request: Request) -> dict:
+    return request.app.state.analyzer.status
+
+
+@router.post("/analyze", dependencies=[Depends(_admin)])
+async def analyze_now(request: Request) -> dict:
+    return await request.app.state.analyzer.round()
+
+
+@mcp.post("/mcp")
+async def mcp_post(request: Request) -> Response:
+    return await request.app.state.mcp.handle(request)
+
+
+@public.get("/mcp")
+async def mcp_get() -> Response:
+    return Response(status_code=405, headers={"Allow": "POST"})

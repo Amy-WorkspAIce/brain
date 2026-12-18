@@ -1,0 +1,234 @@
+"""Auto-analyze: Brain reads what changed in the other apps and fills itself in.
+
+Every ``analyze_minutes`` it asks each connected app (Docs, Sheets, Slides, Tasks) for its
+recently changed files, reads the ones it hasn't seen at that version as text
+(``GET /api/files/{id}/text``), and asks the AI Platform for the people, projects, facts and
+relationships in them, plus a few questions worth asking. They go, private, into the brain of
+the person who made the change (the install's owner for changes by the app's key or Amy),
+unless that person turned Auto-analyze off; with Ask before adding on, they wait as proposals.
+"""
+
+import asyncio
+import json
+import logging
+import re
+import time
+
+import httpx
+from amy_common.ai import AIClient, AIError
+from amy_common.identity import SERVICE, Actor, _actor
+
+from app.brain import OWNER, Brain, BrainError, as_amy
+
+log = logging.getLogger(__name__)
+
+MAX_TEXT = 12000
+PROMPT = """You read a document from someone's workplace apps and pull out what is worth
+remembering about their work and life: people, projects, organizations, places, events,
+decisions, facts, preferences and how-tos, and how they relate.
+
+Answer with JSON only:
+{"entries": [{"title": "...", "kind": "person|project|organization|place|event|decision|fact|preference|howto|topic|thing", "details": "one or two sentences"}],
+ "links": [{"from": "<entry title>", "to": "<entry title>", "type": "works_on|works_at|manages|member_of|leads|part_of|depends_on|decided_in|located_in|knows|family_of|related", "details": ""}],
+ "questions": [{"text": "a short, friendly question to fill an important gap", "topic": "one or two words", "why": "why it matters", "weight": 1}]}
+
+Rules: only what the text says or clearly implies; titles are names ("Sam Lee", "Website
+relaunch"), not sentences; at most 15 entries, 15 links and 3 questions; skip trivia, secrets,
+passwords and anything sensitive about health, religion, politics or sexuality; if nothing is
+worth remembering, answer {"entries": [], "links": [], "questions": []}."""
+
+
+def parse(text: str) -> dict:
+    text = re.sub(r"```(?:json)?", "", text)
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise AIError("The model didn't answer with JSON.")
+    try:
+        data = json.loads(text[start : end + 1])
+    except ValueError as exc:
+        raise AIError("The model didn't answer with valid JSON.") from exc
+    return {
+        k: [x for x in data.get(k) or [] if isinstance(x, dict)]
+        for k in ("entries", "links", "questions")
+    }
+
+
+class Analyzer:
+    def __init__(self, brain: Brain, settings, ai: AIClient, http, people_names):
+        self.brain = brain
+        self.settings = settings
+        self.ai = ai
+        self.http = http
+        self.people_names = people_names
+        self.status: dict = {
+            "last_run": None,
+            "read": 0,
+            "added": 0,
+            "error": None,
+            "running": False,
+        }
+
+    def owner_for(self, updated_by: str | None) -> str:
+        name = (updated_by or "").strip()
+        if (
+            name
+            and name.lower() not in ("you", "amy", "import", "restore", "me")
+            and name in self.people_names()
+        ):
+            return name
+        return OWNER
+
+    def act_as(self, owner: str):
+        owner_name = self.brain.owner_name()
+        if owner == OWNER or (owner_name and owner.lower() == owner_name.lower()):
+            return _actor.set(SERVICE)
+        return _actor.set(Actor(owner, "member"))
+
+    async def pick_model(self) -> str:
+        chosen = self.brain.db.meta("ai_model")
+        if chosen:
+            return chosen
+        models = await self.ai.chat_models()
+        if not models:
+            raise AIError("The AI Platform has no chat models yet.")
+        return models[0].id
+
+    async def changed(self) -> list[tuple[str, str, str, dict]]:
+        """(app, url, key, item) for files changed since Brain last read them, newest first."""
+        out = []
+        for app, (url, key) in self.settings.sources().items():
+            try:
+                resp = await self.http().get(
+                    f"{url}/api/files",
+                    params={"recent": 1, "limit": 50},
+                    headers={"Authorization": f"Bearer {key}"},
+                    timeout=15,
+                )
+                resp.raise_for_status()
+            except httpx.HTTPError as exc:
+                log.info("Brain couldn't list %s: %s", app, exc)
+                continue
+            for item in resp.json().get("items", []):
+                stamp = float(item.get("updated_at") or 0)
+                seen = self.brain.db.seen(app, item["id"])
+                if seen is None or stamp > seen:
+                    out.append((app, url, key, item))
+        out.sort(key=lambda x: -float(x[3].get("updated_at") or 0))
+        return out
+
+    async def read(self, url: str, key: str, item_id: str) -> str:
+        resp = await self.http().get(
+            f"{url}/api/files/{item_id}/text",
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=20,
+        )
+        resp.raise_for_status()
+        return str(resp.json().get("text") or "")
+
+    async def extract(self, name: str, text: str) -> dict:
+        model = await self.pick_model()
+        reply = await self.ai.complete(
+            model,
+            [
+                {"role": "system", "content": PROMPT},
+                {"role": "user", "content": f"Title: {name}\n\n{text[:MAX_TEXT]}"},
+            ],
+            max_tokens=2500,
+            temperature=0.2,
+        )
+        return parse(reply)
+
+    def apply(self, owner: str, found: dict, source: dict) -> int:
+        token = self.act_as(owner)
+        try:
+            with as_amy():
+                return self._apply(found, source)
+        finally:
+            _actor.reset(token)
+
+    def _apply(self, found: dict, source: dict) -> int:
+        if not self.brain.settings().get("auto_analyze", True):
+            return 0
+        added = 0
+        titles = set()
+        for e in found["entries"][:15]:
+            try:
+                self.brain.add(
+                    str(e.get("title") or ""),
+                    e.get("kind"),
+                    str(e.get("details") or ""),
+                    source=source,
+                )
+            except BrainError:
+                continue
+            titles.add(str(e.get("title") or "").strip().lower())
+            added += 1
+        for lk in found["links"][:15]:
+            a, b = str(lk.get("from") or ""), str(lk.get("to") or "")
+            if a.strip().lower() not in titles and b.strip().lower() not in titles:
+                continue
+            try:
+                self.brain.link(
+                    a, b, str(lk.get("type") or "related"), str(lk.get("details") or "")
+                )
+            except BrainError:
+                continue
+        for q in found["questions"][:3]:
+            try:
+                self.brain.ask(
+                    str(q.get("text") or ""),
+                    str(q.get("topic") or ""),
+                    why=str(q.get("why") or ""),
+                    weight=float(q.get("weight") or 1),
+                )
+            except (BrainError, ValueError, TypeError):
+                continue
+        return added
+
+    async def round(self) -> dict:
+        """Read up to ``analyze_per_round`` changed files and learn from them."""
+        if self.status["running"]:
+            return self.status
+        if not self.ai.configured or not self.settings.sources():
+            self.status |= {
+                "error": None if self.ai.configured else "The AI Platform isn't connected."
+            }
+            return self.status
+        self.status["running"] = True
+        read = added = 0
+        try:
+            for app, url, key, item in (await self.changed())[: self.settings.analyze_per_round]:
+                stamp = float(item.get("updated_at") or 0)
+                try:
+                    text = await self.read(url, key, item["id"])
+                    if len(text.strip()) >= 40:
+                        found = await self.extract(item.get("name") or "", text)
+                        source = {
+                            "app": app,
+                            "id": item["id"],
+                            "label": item.get("name"),
+                            "open": item.get("open"),
+                        }
+                        added += self.apply(self.owner_for(item.get("updated_by")), found, source)
+                    read += 1
+                    self.brain.db.mark_seen(app, item["id"], stamp)
+                except httpx.HTTPError as exc:
+                    log.info("Brain couldn't read %s %s: %s", app, item.get("id"), exc)
+                except AIError as exc:
+                    self.status["error"] = str(exc)
+                    break
+            else:
+                self.status["error"] = None
+        finally:
+            self.status |= {"running": False, "last_run": time.time(), "read": read, "added": added}
+        return self.status
+
+    async def run_forever(self) -> None:
+        await asyncio.sleep(60)
+        while True:
+            try:
+                await self.round()
+            except Exception:  # noqa: BLE001
+                log.exception("Brain's analysis round failed")
+                self.status["running"] = False
+            await asyncio.sleep(max(60.0, self.settings.analyze_minutes * 60))
