@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { KINDS, when, type Entry, type Scope } from "../api";
+import { KINDS, when, type Duplicate, type Entry, type Scope } from "../api";
 import type { Ctx } from "../App";
 import { Badges, KindPicker, ScopePicker } from "./common";
 import { NewEntryForm } from "./NewEntryForm";
@@ -12,6 +12,13 @@ export function ListView({ ctx }: { ctx: Ctx }) {
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [proposed, setProposed] = useState<Entry[]>([]);
   const [adding, setAdding] = useState(false);
+  const [dupes, setDupes] = useState<Duplicate[]>([]);
+
+  useEffect(() => {
+    api.duplicates().then(setDupes).catch(onError);
+  }, [api, changed, onError]);
+
+  const merge = (from: string, into: string) => api.merge(from, into).then(touch).catch(onError);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -75,6 +82,45 @@ export function ListView({ ctx }: { ctx: Ctx }) {
                   }
                 >
                   Forget
+                </button>
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
+      {dupes.length > 0 && (
+        <section className="card proposals">
+          <h2>Possible duplicates</h2>
+          <p className="muted small">These look like the same thing. Merge them to keep one, or say they're different.</p>
+          {dupes.slice(0, 10).map(({ a, b }) => (
+            <div key={`${a.id}-${b.id}`} className="proposal">
+              <span>
+                <button className="link" onClick={() => open(a.id)}>
+                  {a.title}
+                </button>{" "}
+                and{" "}
+                <button className="link" onClick={() => open(b.id)}>
+                  {b.title}
+                </button>{" "}
+                <span className="faint small">({a.kind})</span>
+              </span>
+              <span className="actions">
+                <button className="secondary" onClick={() => void merge(a.id, b.id)}>
+                  Keep {b.title}
+                </button>
+                <button className="secondary" onClick={() => void merge(b.id, a.id)}>
+                  Keep {a.title}
+                </button>
+                <button
+                  className="link"
+                  onClick={() =>
+                    api
+                      .notDuplicates(a.id, b.id)
+                      .then(() => setDupes((d) => d.filter((x) => x.a.id !== a.id || x.b.id !== b.id)))
+                      .catch(onError)
+                  }
+                >
+                  Not the same
                 </button>
               </span>
             </div>

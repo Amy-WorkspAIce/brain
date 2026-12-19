@@ -110,7 +110,7 @@ def test_analysis_fills_the_editors_brain(wired, monkeypatch):
     ]
     before = len(calls)
     again = asyncio.run(client.app.state.analyzer.round())
-    assert again["read"] == 0 and not any("/text" in c for c in calls[before:])
+    assert again["read"] == 0 and not any("/chat/completions" in c for c in calls[before:])
 
 
 def test_analysis_respects_auto_analyze_off(wired, monkeypatch):

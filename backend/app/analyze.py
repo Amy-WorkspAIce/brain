@@ -6,6 +6,10 @@ recently changed files, reads the ones it hasn't seen at that version as text
 relationships in them, plus a few questions worth asking. They go, private, into the brain of
 the person who made the change (the install's owner for changes by the app's key or Amy),
 unless that person turned Auto-analyze off; with Ask before adding on, they wait as proposals.
+
+A file read again replaces what it said last time; files that are gone get their entries
+flagged (AMY-149, checked ``CHECK_PER_ROUND`` files at a time). Each round also embeds new and
+changed entries for search by meaning (AMY-141).
 """
 
 import asyncio
@@ -24,6 +28,7 @@ from app.tasks_source import TasksReader
 log = logging.getLogger(__name__)
 
 MAX_TEXT = 12000
+CHECK_PER_ROUND = 30
 PROMPT = """You read a document from someone's workplace apps and pull out what is worth
 remembering about their work and life: people, projects, organizations, places, events,
 decisions, facts, preferences and how-tos, and how they relate.
@@ -55,8 +60,9 @@ def parse(text: str) -> dict:
 
 
 class Analyzer:
-    def __init__(self, brain: Brain, settings, ai: AIClient, http, people_names):
+    def __init__(self, brain: Brain, settings, ai: AIClient, http, people_names, meaning=None):
         self.brain = brain
+        self.meaning = meaning
         self.settings = settings
         self.ai = ai
         self.http = http
@@ -150,30 +156,7 @@ class Analyzer:
     def _apply(self, found: dict, source: dict) -> int:
         if not self.brain.settings().get("auto_analyze", True):
             return 0
-        added = 0
-        titles = set()
-        for e in found["entries"][:15]:
-            try:
-                self.brain.add(
-                    str(e.get("title") or ""),
-                    e.get("kind"),
-                    str(e.get("details") or ""),
-                    source=source,
-                )
-            except BrainError:
-                continue
-            titles.add(str(e.get("title") or "").strip().lower())
-            added += 1
-        for lk in found["links"][:15]:
-            a, b = str(lk.get("from") or ""), str(lk.get("to") or "")
-            if a.strip().lower() not in titles and b.strip().lower() not in titles:
-                continue
-            try:
-                self.brain.link(
-                    a, b, str(lk.get("type") or "related"), str(lk.get("details") or "")
-                )
-            except BrainError:
-                continue
+        added = self.brain.read_file(found, source)
         for q in found["questions"][:3]:
             try:
                 self.brain.ask(
@@ -207,6 +190,27 @@ class Analyzer:
             result["removed"],
         )
 
+    async def check_gone(self) -> int:
+        """Ask each app about files that fed entries; flag the ones that are gone (404)."""
+        flagged = 0
+        for app, (url, key) in self.settings.sources().items():
+            for item_id in self.brain.to_check(app, CHECK_PER_ROUND):
+                try:
+                    resp = await self.http().get(
+                        f"{url}/api/files/{item_id}/text",
+                        headers={"Authorization": f"Bearer {key}"},
+                        timeout=20,
+                    )
+                except httpx.HTTPError:
+                    break
+                if resp.status_code == 404:
+                    flagged += self.brain.mark_gone(app, item_id)
+                elif resp.status_code < 400:
+                    self.brain.mark_checked(app, item_id)
+        if flagged:
+            log.info("Brain flagged %d entries whose files are gone", flagged)
+        return flagged
+
     async def round(self) -> dict:
         """Sync Tasks, then read up to ``analyze_per_round`` changed files and learn from them."""
         if self.status["running"]:
@@ -215,6 +219,9 @@ class Analyzer:
         read = added = 0
         try:
             await self.sync_tasks()
+            await self.check_gone()
+            if self.meaning is not None:
+                self.status["indexed"] = await self.meaning.index()
             if not self.ai.configured or not self.settings.sources():
                 self.status["error"] = (
                     None if self.ai.configured else "The AI Platform isn't connected."

@@ -167,3 +167,16 @@ a.button.disabled { opacity: 0.45; pointer-events: none; }
   .drawer { width: 100%; padding-bottom: calc(var(--space-8) + env(safe-area-inset-bottom)); }
   .toolbar > * { flex: 1 1 140px; }
 }
+
+.node.file rect { fill: var(--night-200); stroke: var(--ink-faint); stroke-width: 1.5; }
+.node.file text { font-style: italic; }
+.edge.file-edge line { stroke-dasharray: 4 4; opacity: 0.6; }
+.node.group text.group-label { font-weight: 600; fill: var(--ink); }
+.node.group circle { opacity: 0.75; }
+.map-note { margin: 0 0 var(--space-2); }
+.check { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.85rem; white-space: nowrap; }
+.sources { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.notice.warn { flex-wrap: wrap; }
+.danger-zone .confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: 0.85rem; }
+button.danger-button { background: var(--danger); color: #fff; border-color: transparent; }
+.merge-options { list-style: none; margin: var(--space-2) 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }

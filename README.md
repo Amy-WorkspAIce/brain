@@ -12,10 +12,26 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   Private shared knowledge is for Amy to use, never to show: nobody can browse it.
 - Nobody can change someone else's entries. Admins can't read other people's private brains.
 
-## Features (v0.2)
+## Features (v0.3)
 
 - **Map**: a force-directed graph of people, projects, organizations, places and more; tap a
-  node to open it, drag to pan, pinch or scroll to zoom. Works on phones.
+  node to open it, drag to pan, pinch or scroll to zoom. Works on phones. Built for big brains:
+  the layout runs in the background and keeps nodes where they were; *Find on the map* focuses
+  on matches and their neighbours; opening an entry focuses on it (1 or 2 hops, or *Show
+  everything*); over 300 entries the map starts as one bubble per kind. The files an entry was
+  learned from show as squares; tap one to open it in its app (through Home).
+- **Where it came from**: each entry lists the files and chats it was learned from. When a file
+  changes, its old contribution is replaced; when a file is deleted, Brain notices and says so.
+- **Search by meaning** (with an embedding model in the AI Platform, e.g. `nomic-embed-text`):
+  "who handles invoices?" finds *Billing* even without the word. Without one, search uses words.
+- **Duplicates**: possible duplicates are listed in Everything; merge one entry into another
+  (relationships and sources move over) or say they're different. Undoable.
+- **Forget everything about this**: the entry, its relationships, its questions and mentions of
+  it in your other entries. Undoable.
+- **Download my brain**: all your entries, relationships, sources, questions and activity as JSON
+  (Settings). When an account is deleted in the hub, its brain is deleted too.
+- **In Home and chat**: Home's search includes Brain, and My day shows up to two questions to
+  answer. Amy may ask one fitting question in a chat (AI Platform 0.27+); your answer is saved.
 - **Everything**: search and filter by kind and whose knowledge (mine, shared, other people's
   public).
 - **Entries** with details, kind, where they came from, and who added them (you or Amy).
@@ -56,15 +72,20 @@ All routes need `Authorization: Bearer <key or session>`.
 | POST | `/api/entries` | `{title, kind, details, visibility, shared}`; the same title and kind merges. |
 | GET/PATCH/DELETE | `/api/entries/{id}` | One entry with its relationships; change it; forget it. |
 | POST | `/api/entries/{id}/accept` | Keep something Amy proposed. |
-| GET | `/api/graph?scope=&kind=` | `{entries, links, types}`. |
+| POST | `/api/entries/{id}/merge` | `{into}`: merge this entry into another. |
+| POST | `/api/entries/{id}/forget-everything` | Forget the entry and every mention of it. |
+| GET | `/api/duplicates`; POST `/api/duplicates/dismiss` | Possible duplicates; `{a, b}` aren't. |
+| GET | `/api/search?q=&limit=` | For Home's search: `[{id, title, kind, snippet, open}]`. |
+| GET | `/api/me/export` | Download my brain (people only, not service keys). |
+| GET | `/api/graph?scope=&kind=&near=` | `{entries, links, types, sources}`. |
 | POST | `/api/links` | `{from, to, type, details, since, until}`: ids or titles. |
 | PATCH/DELETE | `/api/links/{id}` | Change or remove a relationship. |
 | GET/POST | `/api/link-types` | Relationship types; admins add `{label, reverse}`. |
 | GET | `/api/questions?status=open\|answered\|skipped` | `{questions, muted}`. |
 | POST | `/api/questions/{id}/answer`, `/skip` | `{answer}`; `{mute}`. |
 | PUT | `/api/topics/muted` | `{topic, muted}`. |
-| POST | `/api/recall` | `{query, limit}` → `{entries, total, kinds}`: what Amy should know for a message (includes private shared knowledge, marked `background`). |
-| POST | `/api/learn` | `{add, update, forget, links, source}`: what Amy learned in a chat → `{changes}`. |
+| POST | `/api/recall` | `{query, limit}` → `{entries, total, kinds, question}`: what Amy should know for a message (includes private shared knowledge, marked `background`). |
+| POST | `/api/learn` | `{add, update, forget, links, answered, source}`: what Amy learned in a chat → `{changes}`. |
 | POST | `/api/import/memories` | `{memories: [{text, category}]}`: the AI Platform's old Memory, moved in. |
 | GET | `/api/activity` | Your changes and Amy's; `POST /api/activity/{id}/undo`. |
 | GET/PUT | `/api/me/settings` | `{auto_analyze, ask_first}`. |

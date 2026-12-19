@@ -8,6 +8,8 @@
   except admins. **Public** entries can be seen by everyone signed in.
 - Proposed entries (Ask before adding is on) are only shown to their owner until accepted.
 - Every change is in the activity list, and can be undone.
+- Files feed entries through ``entry_sources``: read again, a file replaces its own part; gone,
+  its entries are flagged (AMY-149).
 """
 
 import json
@@ -42,6 +44,21 @@ SENSITIVE = re.compile(
     re.I,
 )
 DEFAULTS = {"auto_analyze": True, "ask_first": False}
+WORD = re.compile(r"[a-z0-9]+")
+QUESTION_STOP = set(
+    "what who whom whose when where which why how does did do is are was were the and for with "
+    "your you their them this that about have has from into any some".split()
+)
+
+
+def words(text: str) -> set[str]:
+    return {w for w in WORD.findall((text or "").lower()) if len(w) > 2} - QUESTION_STOP
+
+
+def tidy(text: str) -> str:
+    """Details without the blank lines left behind when a part is taken out."""
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
 
 _for_amy: ContextVar[bool] = ContextVar("brain_for_amy", default=False)
 
@@ -148,9 +165,13 @@ class Brain:
         scope: str = "all",
         limit: int = 500,
         status: str = "active",
+        near: list[str] | None = None,
     ) -> list[dict]:
+        """What this person may see; with ``q``, word matches first, then ``near`` (entries
+        close in meaning, from search by meaning)."""
         if q.strip():
             ids = self.db.search_ids(q, limit=2000)
+            ids += [i for i in near or [] if i not in set(ids)]
             if not ids:
                 return []
             marks = ",".join("?" * len(ids))
@@ -201,9 +222,14 @@ class Brain:
         return self.can_see(link)
 
     def graph(
-        self, q: str = "", kind: str | None = None, scope: str = "all", limit: int = 1500
+        self,
+        q: str = "",
+        kind: str | None = None,
+        scope: str = "all",
+        limit: int = 1500,
+        near: list[str] | None = None,
     ) -> dict:
-        entries = self.visible(q, kind, scope, limit)
+        entries = self.visible(q, kind, scope, limit, near=near)
         ids = {e["id"] for e in entries}
         cache = {i: True for i in ids}
         links = [
@@ -211,13 +237,48 @@ class Brain:
             for lk in self.db.rows("SELECT * FROM links WHERE status = 'active'")
             if lk["from_id"] in ids and lk["to_id"] in ids and self.link_visible(lk, cache)
         ]
-        return {"entries": entries, "links": links, "types": self.db.link_types()}
+        return {
+            "entries": entries,
+            "links": links,
+            "types": self.db.link_types(),
+            "sources": self.graph_sources([e["id"] for e in entries if e["mine"]]),
+        }
+
+    def graph_sources(self, ids: list[str]) -> list[dict]:
+        """The files behind this person's own entries on the map (AMY-143): one node per file,
+        with the entries it fed. Others' files are never shown."""
+        if not ids:
+            return []
+        out: dict[tuple[str, str], dict] = {}
+        for chunk in range(0, len(ids), 500):
+            part = ids[chunk : chunk + 500]
+            marks = ",".join("?" * len(part))
+            for r in self.db.rows(
+                "SELECT entry_id, app, item_id, label, open FROM entry_sources "  # noqa: S608
+                f"WHERE gone = 0 AND entry_id IN ({marks})",
+                tuple(part),
+            ):
+                key = (r["app"], r["item_id"])
+                node = out.setdefault(
+                    key,
+                    {"id": f"{r['app']}:{r['item_id']}", "app": r["app"], "item_id": r["item_id"],
+                     "label": r["label"] or r["item_id"], "open": r["open"], "entries": []},
+                )  # fmt: skip
+                node["entries"].append(r["entry_id"])
+        return list(out.values())
 
     def shown_link(self, link: dict) -> dict:
         return link | {
             "can_edit": self.can_edit(link),
             "owner_name": self.owner_label(link["owner"]),
         }
+
+    def sources_of(self, entry_id: str) -> list[dict]:
+        return self.db.rows(
+            "SELECT app, item_id, label, open, read_at, gone FROM entry_sources "
+            "WHERE entry_id = ? ORDER BY read_at DESC",
+            (entry_id,),
+        )
 
     def detail(self, entry_id: str) -> dict:
         e = self.entry(entry_id)
@@ -234,7 +295,12 @@ class Brain:
                     "other": {"id": other["id"], "title": other["title"], "kind": other["kind"]},
                 }
             )
-        return self.shown(e) | {"links": links}
+        sources = [s | {"gone": bool(s["gone"])} for s in self.sources_of(entry_id)]
+        return self.shown(e) | {
+            "links": links,
+            "sources": sources,
+            "source_gone": bool(sources) and all(s["gone"] for s in sources),
+        }
 
     def log(
         self,
@@ -385,6 +451,7 @@ class Brain:
         links = self.db.rows(
             "SELECT * FROM links WHERE from_id = ? OR to_id = ?", (entry_id, entry_id)
         )
+        sources = self.db.rows("SELECT * FROM entry_sources WHERE entry_id = ?", (entry_id,))
         self.db.delete("entries", entry_id)
         verb = "rejected" if e["status"] == "proposed" else "forgot"
         self.log(
@@ -393,7 +460,7 @@ class Brain:
             "entry",
             entry_id,
             f"{verb.capitalize()} “{e['title']}”",
-            before={"entry": e, "links": links},
+            before={"entry": e, "links": links, "sources": sources},
         )
 
     def resolve(self, ref: str) -> dict:
@@ -644,13 +711,14 @@ class Brain:
             "updated_at": e["updated_at"],
         }
 
-    def recall(self, query: str, limit: int = 8) -> dict:
-        """What relates to a message: entries named in it first, then word matches. Run it
-        inside ``as_amy()`` so private shared knowledge counts."""
+    def recall(self, query: str, limit: int = 8, near: list[str] | None = None) -> dict:
+        """What relates to a message: entries named in it first, then word matches, then
+        ``near`` (close in meaning), plus one open question that fits it. Run it inside
+        ``as_amy()`` so private shared knowledge counts."""
         out: list[dict] = []
         seen: set[str] = set()
         if query.strip():
-            ids = self.db.titles_in(query) + self.db.search_any(query)
+            ids = self.db.titles_in(query) + self.db.search_any(query) + (near or [])
         else:
             ids = [
                 r["id"]
@@ -674,7 +742,12 @@ class Brain:
                 (self.me(), SHARED),
             )
         )
-        return {"entries": out, "total": sum(kinds.values()), "kinds": dict(kinds.most_common())}
+        return {
+            "entries": out,
+            "total": sum(kinds.values()),
+            "kinds": dict(kinds.most_common()),
+            "question": self.question_for(query) if query.strip() else None,
+        }
 
     def learn(self, found: dict, source: dict | None = None) -> list[dict]:
         """Apply what Amy picked up in a chat to this person's brain. Returns the changes,
@@ -709,6 +782,15 @@ class Brain:
             action = "proposed" if e["status"] == "proposed" else "remembered"
             text = f"{e['title']}: {details}" if details else e["title"]
             changes.append({"action": action, "text": text, "id": e["id"]})
+        for item in found.get("answered") or []:
+            try:
+                q = self.question(str(item.get("id") or ""))
+                if q["status"] != "open":
+                    continue
+                self.answer(q["id"], str(item.get("answer") or ""))
+            except BrainError:
+                continue
+            changes.append({"action": "answered", "text": q["text"], "id": q["id"]})
         for item in found.get("links") or []:
             try:
                 lk = self.link(
@@ -724,6 +806,405 @@ class Brain:
                 {"action": "linked", "text": f"{a['title']} {label} {b['title']}", "id": lk["id"]}
             )
         return [c | {"text": c["text"][:300]} for c in changes]
+
+    def _restore_around(self, before: dict) -> None:
+        """Bring back an entry's links, sources, questions and others' details, after the
+        entry itself is back (undo of forget, forget everything about, merge)."""
+        for lk in before.get("links", []):
+            ends = all(self.db.entry(x) for x in (lk["from_id"], lk["to_id"]))
+            if not ends:
+                continue
+            if self.db.link(lk["id"]):
+                self.db.update("links", lk["id"], {k: v for k, v in lk.items() if k != "id"})
+            else:
+                self.db.insert("links", lk)
+        for src in before.get("sources", []):
+            self.db.run(
+                "INSERT OR REPLACE INTO entry_sources (entry_id, app, item_id, label, open, text, "
+                "read_at, gone, checked_at) VALUES (:entry_id, :app, :item_id, :label, :open, "
+                ":text, :read_at, :gone, :checked_at)",
+                src,
+            )
+        for q in before.get("questions", []):
+            if self.db.one("SELECT 1 FROM questions WHERE id = ?", (q["id"],)):
+                self.db.update("questions", q["id"], {k: v for k, v in q.items() if k != "id"})
+            else:
+                self.db.insert("questions", q)
+        for other in before.get("others", []):
+            if self.db.entry(other["id"]):
+                self.db.update(
+                    "entries", other["id"], {"details": other["details"], "updated_at": now()}
+                )
+
+    def record_source(self, entry_id: str, source: dict, text: str) -> None:
+        self.db.run(
+            "INSERT INTO entry_sources (entry_id, app, item_id, label, open, text, read_at, gone) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT(entry_id, app, item_id) DO UPDATE SET "
+            "label = excluded.label, open = excluded.open, text = excluded.text, "
+            "read_at = excluded.read_at, gone = 0",
+            (entry_id, source["app"], str(source["id"]), source.get("label"), source.get("open"),
+             text, now()),
+        )  # fmt: skip
+
+    def read_file(self, found: dict, source: dict) -> int:
+        """Apply what was read in one file (``source``: app, id, label, open) to this person's
+        brain, replacing what the same file said last time (AMY-149). Returns entries added."""
+        app, item = source["app"], str(source["id"])
+        me = self.me()
+        before = {
+            r["entry_id"]: r
+            for r in self.db.rows(
+                "SELECT s.* FROM entry_sources s JOIN entries e ON e.id = s.entry_id "
+                "WHERE s.app = ? AND s.item_id = ? AND e.owner = ?",
+                (app, item, me),
+            )
+        }
+        added = 0
+        touched: set[str] = set()
+        titles: set[str] = set()
+        for item_found in found.get("entries", [])[:15]:
+            title = str(item_found.get("title") or "").strip()[:200]
+            details = str(item_found.get("details") or "").strip()[:2000]
+            if not title or SENSITIVE.search(f"{title} {details}"):
+                continue
+            kind = kind_of(item_found.get("kind"))
+            same = self.find_same(me, title, kind)
+            try:
+                if same is None:
+                    entry = self.add(title, kind, details, source=source)
+                    added += 1
+                else:
+                    entry = same
+                    old = before.get(same["id"])
+                    text = same["details"]
+                    if old and old["text"] and old["text"] in text:
+                        new = tidy(text.replace(old["text"], details, 1))
+                    elif details and details not in text:
+                        new = tidy(f"{text}\n\n{details}")
+                    else:
+                        new = text
+                    if new != text:
+                        self.update(same["id"], {"details": new})
+            except BrainError:
+                continue
+            self.record_source(entry["id"], source, details)
+            touched.add(entry["id"])
+            titles.add(title.lower())
+        for entry_id, old in before.items():
+            if entry_id in touched:
+                continue
+            self.db.run(
+                "DELETE FROM entry_sources WHERE entry_id = ? AND app = ? AND item_id = ?",
+                (entry_id, app, item),
+            )
+            e = self.db.entry(entry_id)
+            if e is None:
+                continue
+            if old["text"] and old["text"] in e["details"]:
+                self.update(entry_id, {"details": tidy(e["details"].replace(old["text"], "", 1))})
+                e = self.db.entry(entry_id)
+            others = self.db.one("SELECT 1 FROM entry_sources WHERE entry_id = ?", (entry_id,))
+            made_here = e["source_app"] == app and e["source_id"] == item
+            if not others and made_here and e["created_by"] == "amy" and not e["details"]:
+                self.forget(entry_id)
+        link_source = f"{app}:{item}"
+        old_links = self.db.rows(
+            "SELECT * FROM links WHERE owner = ? AND source = ?", (me, link_source)
+        )
+        kept: set[str] = set()
+        for lk in found.get("links", [])[:15]:
+            a, b = str(lk.get("from") or ""), str(lk.get("to") or "")
+            if a.strip().lower() not in titles and b.strip().lower() not in titles:
+                continue
+            try:
+                made = self.link(
+                    a, b, str(lk.get("type") or "related"), str(lk.get("details") or "")
+                )
+            except BrainError:
+                continue
+            kept.add(made["id"])
+            row = self.db.link(made["id"])
+            if row and row["source"] is None and row["created_by"] == "amy" and row["owner"] == me:
+                self.db.update("links", made["id"], {"source": link_source})
+        for lk in old_links:
+            if lk["id"] not in kept:
+                self.db.delete("links", lk["id"])
+        return added
+
+    def mark_gone(self, app: str, item_id: str) -> int:
+        """A file is no longer there: flag what it contributed. Returns rows flagged."""
+        return self.db.run(
+            "UPDATE entry_sources SET gone = 1, checked_at = ? WHERE app = ? AND item_id = ?",
+            (now(), app, item_id),
+        )
+
+    def to_check(self, app: str, limit: int = 30) -> list[str]:
+        """Files of ``app`` that fed entries, least recently checked first."""
+        rows = self.db.rows(
+            "SELECT item_id, MIN(COALESCE(checked_at, 0)) AS c FROM entry_sources "
+            "WHERE app = ? AND gone = 0 GROUP BY item_id ORDER BY c LIMIT ?",
+            (app, limit),
+        )
+        return [r["item_id"] for r in rows]
+
+    def mark_checked(self, app: str, item_id: str) -> None:
+        self.db.run(
+            "UPDATE entry_sources SET checked_at = ? WHERE app = ? AND item_id = ?",
+            (now(), app, item_id),
+        )
+
+    def merge(self, merged_id: str, keep_id: str) -> dict:
+        """Fold ``merged_id`` into ``keep_id`` (AMY-150): details combined, links and
+        questions moved over, duplicates and self-links dropped. Undoable from Activity."""
+        if merged_id == keep_id:
+            raise BrainError("Pick another entry to merge into.")
+        gone, keep = self.entry(merged_id, edit=True), self.entry(keep_id, edit=True)
+        if gone["owner"] != keep["owner"]:
+            raise BrainError("Only entries in the same brain can be merged.")
+        links = self.db.rows(
+            "SELECT * FROM links WHERE from_id = ? OR to_id = ?", (merged_id, merged_id)
+        )
+        questions = self.db.rows("SELECT * FROM questions WHERE about = ?", (merged_id,))
+        sources = self.db.rows("SELECT * FROM entry_sources WHERE entry_id = ?", (merged_id,))
+        keep_links = self.db.rows(
+            "SELECT * FROM links WHERE from_id = ? OR to_id = ?", (keep_id, keep_id)
+        )
+        have = {(lk["from_id"], lk["to_id"], lk["type"]) for lk in keep_links}
+        for lk in links:
+            a = keep_id if lk["from_id"] == merged_id else lk["from_id"]
+            b = keep_id if lk["to_id"] == merged_id else lk["to_id"]
+            if a == b or (a, b, lk["type"]) in have:
+                self.db.delete("links", lk["id"])
+                continue
+            have.add((a, b, lk["type"]))
+            self.db.update("links", lk["id"], {"from_id": a, "to_id": b, "updated_at": now()})
+        self.db.run("UPDATE questions SET about = ? WHERE about = ?", (keep_id, merged_id))
+        moved = []
+        for src in sources:
+            if self.db.one(
+                "SELECT 1 FROM entry_sources WHERE entry_id = ? AND app = ? AND item_id = ?",
+                (keep_id, src["app"], src["item_id"]),
+            ):
+                continue
+            moved.append([src["app"], src["item_id"]])
+            self.db.run(
+                "INSERT OR IGNORE INTO entry_sources (entry_id, app, item_id, label, open, text, "
+                "read_at, gone, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (keep_id, src["app"], src["item_id"], src["label"], src["open"], src["text"],
+                 src["read_at"], src["gone"], src["checked_at"]),
+            )  # fmt: skip
+        extra = gone["details"].strip()
+        details = keep["details"]
+        if extra and extra not in details:
+            details = tidy(f"{details}\n\n{extra}")
+        aka = f"Also called {gone['title']}."
+        if gone["title"].lower() != keep["title"].lower() and aka not in details:
+            details = tidy(f"{details}\n\n{aka}")
+        self.db.update("entries", keep_id, {"details": details[:20000], "updated_at": now()})
+        self.db.delete("entries", merged_id)
+        self.db.run(
+            "DELETE FROM not_duplicates WHERE a IN (?, ?) AND b IN (?, ?)",
+            (merged_id, keep_id, merged_id, keep_id),
+        )
+        self.log(
+            keep["owner"],
+            "merged",
+            "entry",
+            merged_id,
+            f"Merged “{gone['title']}” into “{keep['title']}”",
+            before={
+                "entry": gone,
+                "keep": keep,
+                "links": links,
+                "questions": questions,
+                "sources": sources,
+                "moved_sources": moved,
+            },
+        )
+        return self.detail(keep_id)
+
+    def _undo_merge(self, before: dict) -> None:
+        keep = before["keep"]
+        if self.db.entry(before["entry"]["id"]):
+            raise BrainError("It's already back.")
+        if self.db.entry(keep["id"]) is None:
+            raise BrainError("The entry it was merged into is gone, so this can't be undone.")
+        self.db.insert("entries", before["entry"])
+        self.db.update("entries", keep["id"], {k: v for k, v in keep.items() if k != "id"})
+        for app, item in before.get("moved_sources", []):
+            self.db.run(
+                "DELETE FROM entry_sources WHERE entry_id = ? AND app = ? AND item_id = ?",
+                (keep["id"], app, item),
+            )
+        self._restore_around(before)
+
+    def duplicates(self, limit: int = 50) -> list[dict]:
+        """Pairs of entries in one brain that look like the same thing (same kind, and one
+        title contains the other or they share all words), not marked "not the same"."""
+        me = self.me()
+        owners = (me, SHARED) if self.admin() else (me,)
+        marks = ",".join("?" * len(owners))
+        rows = self.db.rows(
+            f"SELECT id, owner, kind, title FROM entries WHERE owner IN ({marks}) "  # noqa: S608
+            "AND status = 'active'",
+            owners,
+        )
+        dismissed = {
+            (r["a"], r["b"])
+            for r in self.db.rows(
+                f"SELECT a, b FROM not_duplicates WHERE owner IN ({marks})",  # noqa: S608
+                owners,
+            )
+        }
+        index: dict[tuple[str, str, str], list[dict]] = {}
+        for r in rows:
+            r["words"] = words(r["title"]) or {r["title"].lower()}
+            for w in r["words"]:
+                index.setdefault((r["owner"], r["kind"], w), []).append(r)
+        pairs: dict[tuple[str, str], tuple[dict, dict]] = {}
+        for bucket in index.values():
+            if len(bucket) > 200:
+                continue
+            for i, a in enumerate(bucket):
+                for b in bucket[i + 1 :]:
+                    key = tuple(sorted((a["id"], b["id"])))
+                    if key in pairs or key in dismissed:
+                        continue
+                    ta, tb = a["title"].lower(), b["title"].lower()
+                    if ta in tb or tb in ta or a["words"] == b["words"]:
+                        pairs[key] = (a, b)
+        out = []
+        for a, b in list(pairs.values())[:limit]:
+            out.append(
+                {
+                    "a": {"id": a["id"], "title": a["title"], "kind": a["kind"]},
+                    "b": {"id": b["id"], "title": b["title"], "kind": b["kind"]},
+                }
+            )
+        return out
+
+    def not_duplicate(self, a_id: str, b_id: str) -> None:
+        a, b = self.entry(a_id, edit=True), self.entry(b_id, edit=True)
+        first, second = sorted((a["id"], b["id"]))
+        self.db.run(
+            "INSERT OR IGNORE INTO not_duplicates (owner, a, b) VALUES (?, ?, ?)",
+            (a["owner"], first, second),
+        )
+
+    def forget_about(self, entry_id: str) -> dict:
+        """Forget an entry with all its links, the questions about it, and the lines that
+        mention it in this person's other entries (AMY-153). One undo restores it all."""
+        e = self.entry(entry_id, edit=True)
+        links = self.db.rows(
+            "SELECT * FROM links WHERE from_id = ? OR to_id = ?", (entry_id, entry_id)
+        )
+        sources = self.db.rows("SELECT * FROM entry_sources WHERE entry_id = ?", (entry_id,))
+        name = e["title"].lower()
+        questions = [
+            q
+            for q in self.db.rows("SELECT * FROM questions WHERE owner = ?", (e["owner"],))
+            if q["about"] == entry_id or name in q["text"].lower()
+        ]
+        others = []
+        for o in self.db.rows(
+            "SELECT * FROM entries WHERE owner = ? AND id != ? AND instr(lower(details), ?) > 0",
+            (e["owner"], entry_id, name),
+        ):
+            kept = [ln for ln in o["details"].split("\n") if name not in ln.lower()]
+            others.append({"id": o["id"], "details": o["details"]})
+            self.db.update(
+                "entries", o["id"], {"details": tidy("\n".join(kept)), "updated_at": now()}
+            )
+        for q in questions:
+            self.db.delete("questions", q["id"])
+        self.db.delete("entries", entry_id)
+        self.log(
+            e["owner"],
+            "forgot_all",
+            "entry",
+            entry_id,
+            f"Forgot everything about “{e['title']}”",
+            before={"entry": e, "links": links, "sources": sources, "questions": questions,
+                    "others": others},
+        )  # fmt: skip
+        return {"forgot": e["title"], "links": len(links), "questions": len(questions),
+                "mentions": len(others)}  # fmt: skip
+
+    def export(self) -> dict:
+        """This person's own brain as JSON (Download my brain, AMY-153)."""
+        me = self.me()
+        return {
+            "app": "brain",
+            "owner": self.owner_label(me),
+            "exported_at": now(),
+            "entries": self.db.rows("SELECT * FROM entries WHERE owner = ?", (me,)),
+            "links": self.db.rows("SELECT * FROM links WHERE owner = ?", (me,)),
+            "sources": self.db.rows(
+                "SELECT s.* FROM entry_sources s JOIN entries e ON e.id = s.entry_id "
+                "WHERE e.owner = ?",
+                (me,),
+            ),
+            "questions": self.db.rows("SELECT * FROM questions WHERE owner = ?", (me,)),
+            "muted_topics": self.muted(),
+            "activity": self.db.rows(
+                "SELECT id, at, by, action, item_type, item_id, summary, undone FROM activity "
+                "WHERE owner = ? ORDER BY at",
+                (me,),
+            ),
+            "settings": self.settings(),
+        }
+
+    def delete_person(self, username: str) -> dict:
+        """The hub deleted this account: remove their brain (shared knowledge they added
+        stays). Called by the hub's account-deleted event."""
+        owner_name = self.owner_name()
+        owner = OWNER if owner_name and owner_name.lower() == username.lower() else username
+        if owner == SHARED:
+            return {"entries": 0}
+        n = self.db.run("DELETE FROM entries WHERE owner = ?", (owner,))
+        for table in ("links", "questions", "activity", "muted_topics", "not_duplicates"):
+            self.db.run(f"DELETE FROM {table} WHERE owner = ?", (owner,))  # noqa: S608
+        self.db.run("DELETE FROM person_settings WHERE owner = ?", (owner,))
+        return {"entries": n}
+
+    def search(self, q: str, limit: int = 20, near: list[str] | None = None) -> list[dict]:
+        """For Home's search (AMY-142): entries this person may browse, with a snippet."""
+        out = []
+        for e in self.visible(q, limit=limit, near=near):
+            flat = " ".join(e["details"].split())
+            out.append(
+                {
+                    "id": e["id"],
+                    "title": e["title"],
+                    "kind": e["kind"],
+                    "snippet": flat[:160] + ("…" if len(flat) > 160 else ""),
+                    "whose": "yours" if e["mine"] else e["owner_name"],
+                    "open": f"/e/{e['id']}",
+                    "updated_at": e["updated_at"],
+                }
+            )
+        return out
+
+    def question_for(self, message: str) -> dict | None:
+        """At most one open question that fits what the message is about (AMY-152): its topic
+        is mentioned, or it shares two meaningful words with the message."""
+        said = words(message)
+        if not said:
+            return None
+        muted = set(self.muted())
+        best, best_score = None, 0
+        for q in self.questions():
+            if q["topic"] and q["topic"] in muted:
+                continue
+            topic = words(q["topic"])
+            score = (3 if topic and topic <= said else 0) + len(words(q["text"]) & said)
+            if q["about"]:
+                about = self.db.entry(q["about"])
+                if about and about["title"].lower() in message.lower():
+                    score += 3
+            if score >= 2 and score > best_score:
+                best, best_score = q, score
+        return {"id": best["id"], "text": best["text"], "topic": best["topic"]} if best else None
 
     def import_memories(self, memories: list[dict]) -> int:
         """The AI Platform's old Memory facts, moved into this person's brain."""
@@ -762,14 +1243,13 @@ class Brain:
             if current_row is None:
                 raise BrainError("It was removed since, so this can't be undone.")
             self.db.update(table, a["item_id"], {k: v for k, v in before.items() if k != "id"})
-        elif a["action"] in ("forgot", "rejected"):
+        elif a["action"] in ("forgot", "rejected", "forgot_all"):
             if self.db.entry(a["item_id"]):
                 raise BrainError("It's already back.")
             self.db.insert("entries", before["entry"])
-            for lk in before["links"]:
-                ends = all(self.db.entry(x) for x in (lk["from_id"], lk["to_id"]))
-                if ends and not self.db.link(lk["id"]):
-                    self.db.insert("links", lk)
+            self._restore_around(before)
+        elif a["action"] == "merged":
+            self._undo_merge(before)
         elif a["action"] == "unlinked":
             ends = all(self.db.entry(x) for x in (before["from_id"], before["to_id"]))
             if not ends:

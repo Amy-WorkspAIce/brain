@@ -16,6 +16,12 @@ plus shared knowledge (card AMY-124 in the AMY backlog).
 - Learning from work is `app/analyze.py`: it reads changed files from the other apps through
   `/api/files?recent=1` and `/api/files/{id}/text`, asks the AI Platform for JSON, and files
   entries in the editor's brain. It never loads models itself.
+- A file's contribution is tracked in `entry_sources`; `Brain.read_file` replaces it on each
+  read, and `analyze.check_gone` marks deleted files. Search by meaning is `app/meaning.py`
+  (AI Platform `/v1/embeddings`, vectors in `entry_vectors`); everything must still work by
+  words when no embedding model is installed.
+- The map lays out in a Web Worker (`frontend/src/layout.worker.ts`, logic in `layout.ts`).
+  `backend/tests/seed_big.py <data_dir> 1000` makes a big brain to check it with.
 - Every change is logged in `activity` with before/after so it can be undone; keep that true
   for new kinds of change.
 - Shared code comes from `amy-common` (https://github.com/Amy-WorkspAIce/common), pinned to a

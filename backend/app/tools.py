@@ -4,6 +4,8 @@ The AI Platform calls them as the person Amy is helping, so she works in their b
 what they may see, plus private shared knowledge, which she uses but never lists or recites.
 """
 
+import inspect
+
 from amy_common.mcp import McpTool, ToolFailed
 
 from app.brain import Brain, BrainError, as_amy
@@ -44,21 +46,23 @@ def line(brain: Brain, e: dict) -> str:
     return f"- {e['title']} ({tag}; id {e['id']})" + (f": {details[:300]}" if details else "")
 
 
-def tools(brain: Brain) -> list[McpTool]:
+def tools(brain: Brain, meaning=None) -> list[McpTool]:
     def run(fn):
         async def wrapped(args: dict) -> str:
             with as_amy():
                 try:
-                    return fn(args)
+                    out = fn(args)
+                    return await out if inspect.isawaitable(out) else out
                 except BrainError as exc:
                     raise ToolFailed(str(exc)) from exc
 
         return wrapped
 
-    def search_brain(args: dict) -> str:
+    async def search_brain(args: dict) -> str:
         query = str(args.get("query") or "").strip()
         kind = str(args.get("kind") or "").strip().lower() or None
-        found = brain.visible(query, kind, limit=25)
+        near = await meaning.nearest(query) if meaning is not None and query else []
+        found = brain.visible(query, kind, limit=25, near=near)
         if not found:
             return "Nothing in the brain matches." if query else "The brain is empty so far."
         return "\n".join(line(brain, e) for e in found)
@@ -150,6 +154,15 @@ def tools(brain: Brain) -> list[McpTool]:
         e = brain.resolve(str(args.get("entry") or ""))
         brain.forget(e["id"])
         return f"Forgot {e['title']} (they can undo it in Brain's Activity)."
+
+    def merge_entries(args: dict) -> str:
+        gone = brain.resolve(str(args.get("merge") or ""))
+        keep = brain.resolve(str(args.get("into") or ""))
+        brain.merge(gone["id"], keep["id"])
+        return (
+            f"Merged {gone['title']} into {keep['title']}: details, links and questions moved "
+            "over (they can undo it in Brain's Activity)."
+        )
 
     def ask_question(args: dict) -> str:
         about = None
@@ -248,6 +261,17 @@ def tools(brain: Brain) -> list[McpTool]:
             run(forget_entry),
             {"entry": ENTRY},
             ["entry"],
+            destructive=True,
+        ),
+        McpTool(
+            "merge_entries",
+            "Merge two entries",
+            "When two entries are the same person or thing ('Sam' and 'Sam Lee'), fold one into "
+            "the other: details are combined, links and questions move over. Only when the "
+            "person agrees they're the same.",
+            run(merge_entries),
+            {"merge": ENTRY, "into": {"type": "string", "description": "The entry to keep"}},
+            ["merge", "into"],
             destructive=True,
         ),
         McpTool(

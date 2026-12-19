@@ -88,10 +88,16 @@ export type Link = {
 };
 
 export type LinkType = { id: string; label: string; reverse: string; builtin: number };
+export type Source = { app: string; item_id: string; label: string | null; open: string | null; read_at: number; gone: boolean };
 export type EntryDetail = Entry & {
   links: (Link & { direction: "in" | "out"; other: { id: string; title: string; kind: string } })[];
+  sources: Source[];
+  source_gone: boolean;
 };
-export type Graph = { entries: Entry[]; links: Link[]; types: LinkType[] };
+export type GraphSource = { id: string; app: string; item_id: string; label: string; open: string | null; entries: string[] };
+export type Graph = { entries: Entry[]; links: Link[]; types: LinkType[]; sources: GraphSource[] };
+type Brief = { id: string; title: string; kind: string };
+export type Duplicate = { a: Brief; b: Brief };
 
 export type Question = {
   id: string;
@@ -177,6 +183,8 @@ export class Api {
     for (const [k, v] of Object.entries(p)) if (v) qs.set(k, v);
     return this.request<Entry[]>(`/api/entries?${qs}`);
   };
+  graphFor = (scope: Scope, kind = "", q = "") =>
+    this.request<Graph>(`/api/graph?${new URLSearchParams({ scope, kind, q })}`);
   graph = (scope: Scope, kind = "") =>
     this.request<Graph>(`/api/graph?scope=${scope}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}`);
   entry = (id: string) => this.request<EntryDetail>(`/api/entries/${id}`);
@@ -204,6 +212,22 @@ export class Api {
   settings = () => this.request<AppSettings>("/api/settings");
   saveSettings = (s: { ai_model: string }) => this.send<AppSettings>("/api/settings", "PUT", s);
   analyzeNow = () => this.send<Analysis>("/api/analyze", "POST");
+  merge = (id: string, into: string) => this.send<EntryDetail>(`/api/entries/${id}/merge`, "POST", { into });
+  forgetEverything = (id: string) =>
+    this.send<{ forgot: string; links: number; questions: number; mentions: number }>(`/api/entries/${id}/forget-everything`, "POST");
+  duplicates = () => this.request<Duplicate[]>("/api/duplicates");
+  notDuplicates = (a: string, b: string) => this.send<void>("/api/duplicates/dismiss", "POST", { a, b });
+  /** Download my brain: fetched with the key, saved as a file. */
+  downloadMine = async () => {
+    const resp = await fetch("/api/me/export", { headers: { Authorization: `Bearer ${this.key}` } });
+    if (!resp.ok) throw new Error(`Couldn't export: ${resp.statusText}`);
+    const url = URL.createObjectURL(await resp.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "my-brain.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   signOut = () => this.send<void>("/api/auth/sign-out", "POST").catch(() => undefined);
 }
 

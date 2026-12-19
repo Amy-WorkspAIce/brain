@@ -1,5 +1,9 @@
 """SQLite storage: entries, relationships between them, questions, activity and settings.
 
+``entry_sources`` records which file (app and item) contributed what to an entry, so a file read
+again replaces its own part and a deleted file can be noticed. ``entry_vectors`` holds one
+embedding per entry for search by meaning.
+
 ``owner`` is the account an entry belongs to, or '' for the install's shared knowledge (set by
 admins). ``visibility`` is 'private' (only the owner, and their Amy) or 'public' (everyone
 signed in here); every entry starts private. ``status`` is 'active', or 'proposed' while it
@@ -114,6 +118,31 @@ CREATE TABLE IF NOT EXISTS seen_items (
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS entry_sources (
+    entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    app TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    label TEXT,
+    open TEXT,
+    text TEXT NOT NULL DEFAULT '',
+    read_at REAL NOT NULL,
+    gone INTEGER NOT NULL DEFAULT 0,
+    checked_at REAL,
+    PRIMARY KEY (entry_id, app, item_id)
+);
+CREATE INDEX IF NOT EXISTS entry_sources_by_item ON entry_sources(app, item_id);
+CREATE TABLE IF NOT EXISTS not_duplicates (
+    owner TEXT NOT NULL,
+    a TEXT NOT NULL,
+    b TEXT NOT NULL,
+    PRIMARY KEY (owner, a, b)
+);
+CREATE TABLE IF NOT EXISTS entry_vectors (
+    entry_id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    text_hash TEXT NOT NULL,
+    vector BLOB NOT NULL
 );
 """
 

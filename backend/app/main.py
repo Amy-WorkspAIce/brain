@@ -22,6 +22,7 @@ from app.analyze import Analyzer
 from app.brain import Brain
 from app.config import Settings, get_settings
 from app.db import Database
+from app.meaning import Meaning
 from app.scopes import SCOPES
 from app.security import load_or_create_api_key, require_api_key
 
@@ -59,19 +60,22 @@ def create_app(
     def people_names() -> set[str]:
         return {u["username"] for u in identity.users()}
 
+    app.state.meaning = Meaning(app.state.brain.db, settings, lambda: app.state.http)
     app.state.analyzer = Analyzer(
-        app.state.brain, settings, app.state.ai, lambda: app.state.http, people_names
-    )
+        app.state.brain, settings, app.state.ai, lambda: app.state.http, people_names,
+        app.state.meaning,
+    )  # fmt: skip
     app.state.mcp = McpServer(
-        "Brain", __version__, tools.INSTRUCTIONS, tools.tools(app.state.brain), scopes=SCOPES
-    )
+        "Brain", __version__, tools.INSTRUCTIONS,
+        tools.tools(app.state.brain, app.state.meaning), scopes=SCOPES,
+    )  # fmt: skip
 
     app.add_middleware(GZipMiddleware, minimum_size=2048)
     app.include_router(
         backup_router(settings.data_dir, "brain", __version__, exporter=_exporter(app.state.brain))
     )
     app.include_router(routes.public)
-    app.include_router(app.state.people.router())
+    app.include_router(app.state.people.router(on_deleted=app.state.brain.delete_person))
     app.include_router(routes.router)
     app.include_router(app.state.hub_accounts.router(require_api_key))
     app.include_router(routes.mcp)

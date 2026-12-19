@@ -1,5 +1,6 @@
 """Brain's web API (``/api``) and the MCP endpoint (``/mcp``)."""
 
+import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -25,6 +26,11 @@ def _run(fn, *args, **kw):
         return fn(*args, **kw)
     except BrainError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
+
+
+async def _near(request: Request, q: str) -> list[str]:
+    """Entries close in meaning to ``q`` (empty without an embedding model)."""
+    return await request.app.state.meaning.nearest(q) if q.strip() else []
 
 
 def _admin(request: Request) -> None:
@@ -77,7 +83,8 @@ async def entries(
     status: Literal["active", "proposed"] = "active",
     limit: int = 500,
 ) -> list[dict]:
-    return _brain(request).visible(q[:200], kind, scope, max(1, min(limit, 2000)), status)
+    near = await _near(request, q[:200])
+    return _brain(request).visible(q[:200], kind, scope, max(1, min(limit, 2000)), status, near)
 
 
 @router.post("/entries", status_code=201)
@@ -109,6 +116,58 @@ async def forget_entry(request: Request, entry_id: str) -> Response:
     return Response(status_code=204)
 
 
+class MergeIn(BaseModel):
+    into: str = Field(min_length=1, max_length=40)
+
+
+@router.post("/entries/{entry_id}/merge")
+async def merge_entry(request: Request, entry_id: str, body: MergeIn) -> dict:
+    """Fold this entry into ``into`` (the one kept); undoable from Activity."""
+    return _run(_brain(request).merge, entry_id, body.into)
+
+
+@router.post("/entries/{entry_id}/forget-everything")
+async def forget_everything_about(request: Request, entry_id: str) -> dict:
+    """Forget the entry, its links, questions about it and mentions in your other entries."""
+    return _run(_brain(request).forget_about, entry_id)
+
+
+@router.get("/duplicates")
+async def duplicates(request: Request) -> list[dict]:
+    return _brain(request).duplicates()
+
+
+class NotSame(BaseModel):
+    a: str = Field(min_length=1, max_length=40)
+    b: str = Field(min_length=1, max_length=40)
+
+
+@router.post("/duplicates/dismiss", status_code=204)
+async def not_duplicates(request: Request, body: NotSame) -> Response:
+    _run(_brain(request).not_duplicate, body.a, body.b)
+    return Response(status_code=204)
+
+
+@router.get("/search")
+async def search(request: Request, q: str = "", limit: int = 20) -> list[dict]:
+    """For Home's search: entries you may browse, with a snippet and where they open."""
+    if not q.strip():
+        return []
+    near = await _near(request, q[:200])
+    return _brain(request).search(q[:200], max(1, min(limit, 50)), near)
+
+
+@router.get("/me/export")
+async def export_mine(request: Request) -> Response:
+    """Download my brain: your entries, links, sources, questions and activity as JSON."""
+    body = json.dumps(_brain(request).export(), indent=2, default=str)
+    return Response(
+        body,
+        media_type="application/json",
+        headers={"Content-Disposition": 'attachment; filename="my-brain.json"'},
+    )
+
+
 @router.post("/entries/{entry_id}/accept")
 async def accept_entry(request: Request, entry_id: str) -> dict:
     return _run(_brain(request).accept, entry_id)
@@ -116,7 +175,7 @@ async def accept_entry(request: Request, entry_id: str) -> dict:
 
 @router.get("/graph")
 async def graph(request: Request, q: str = "", kind: str | None = None, scope: str = "all") -> dict:
-    return _brain(request).graph(q[:200], kind, scope)
+    return _brain(request).graph(q[:200], kind, scope, near=await _near(request, q[:200]))
 
 
 class NewLink(BaseModel):
@@ -233,8 +292,9 @@ class RecallIn(BaseModel):
 @router.post("/recall")
 async def recall(request: Request, body: RecallIn) -> dict:
     """For the AI Platform: what Amy should know for a message, as the person she's helping."""
+    near = await _near(request, body.query[:2000])
     with as_amy():
-        return _brain(request).recall(body.query, body.limit)
+        return _brain(request).recall(body.query, body.limit, near)
 
 
 class LearnEntry(BaseModel):
@@ -260,7 +320,13 @@ class LearnSource(BaseModel):
     label: str | None = Field(default=None, max_length=200)
 
 
+class LearnAnswer(BaseModel):
+    id: str = Field(max_length=40)
+    answer: str = Field(max_length=5000)
+
+
 class LearnIn(BaseModel):
+    answered: list[LearnAnswer] = Field(default=[], max_length=5)
     add: list[LearnEntry] = Field(default=[], max_length=20)
     update: list[LearnUpdate] = Field(default=[], max_length=20)
     forget: list[str] = Field(default=[], max_length=20)
@@ -326,6 +392,7 @@ async def settings(request: Request) -> dict:
     return {
         "ai_model": b.db.meta("ai_model") or "",
         "analysis": request.app.state.analyzer.status,
+        "meaning": request.app.state.meaning.status,
         "sources": sorted(request.app.state.settings.sources()),
     }
 

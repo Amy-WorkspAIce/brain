@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { KINDS, when, type EntryDetail, type LinkType } from "../api";
 import type { Ctx } from "../App";
 import { Icon } from "../icons";
+import { appName, openInApp } from "../openInApp";
 import { Badges } from "./common";
 
 export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClose: () => void }) {
@@ -11,6 +12,8 @@ export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClos
   const [draft, setDraft] = useState({ title: "", kind: "", details: "" });
   const [linking, setLinking] = useState(false);
   const [missing, setMissing] = useState(false);
+  const [merging, setMerging] = useState(false);
+  const [sure, setSure] = useState(false);
 
   const load = () =>
     api
@@ -26,8 +29,15 @@ export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClos
 
   useEffect(() => {
     void load();
+    setMerging(false);
+    setSure(false);
     api.linkTypes().then(setTypes).catch(onError);
   }, [id]);
+
+  const openSource = (app: string, path: string | null) =>
+    void openInApp(app, path ?? "/").then((ok) => {
+      if (!ok) onError(new Error(`Open ${appName(app)} from Home to find this file.`));
+    });
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -121,9 +131,42 @@ export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClos
             )}
             <p className="faint small">
               {e.created_by === "amy" ? "Added by Amy" : `Added by ${e.created_by}`} · updated {when(e.updated_at)}
-              {e.source_label && ` · from ${e.source_label}`}
+              {e.source_label && !e.sources.length && ` · from ${e.source_label}`}
               {!e.mine && ` · ${e.owner_name}'s`}
             </p>
+            {e.source_gone && (
+              <div className="notice warn">
+                The {e.sources.length === 1 ? "file" : "files"} this came from {e.sources.length === 1 ? "is" : "are"} gone, so it may be out of date.
+                {e.can_edit && (
+                  <button className="secondary" onClick={() => api.forget(e.id).then(() => { touch(); onClose(); }).catch(onError)}>
+                    Forget it
+                  </button>
+                )}
+              </div>
+            )}
+            {e.sources.length > 0 && (
+              <>
+                <h3>Where it comes from</h3>
+                <ul className="sources">
+                  {e.sources.map((src) => (
+                    <li key={`${src.app}:${src.item_id}`}>
+                      {src.gone ? (
+                        <span className="muted">{src.label ?? src.item_id}</span>
+                      ) : (
+                        <button className="link" onClick={() => openSource(src.app, src.open)}>
+                          {src.label ?? src.item_id}
+                        </button>
+                      )}
+                      <span className="faint small">
+                        {" "}
+                        ({appName(src.app)}), read {when(src.read_at)}
+                        {src.gone && " · gone"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
 
             <h3>Relationships</h3>
             {e.links.length === 0 && <p className="muted small">None yet.</p>}
@@ -172,6 +215,15 @@ export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClos
                 </button>
               ))}
 
+            {e.can_edit &&
+              (merging ? (
+                <MergeForm ctx={ctx} entry={e} onCancel={() => setMerging(false)} />
+              ) : (
+                <button className="secondary" onClick={() => setMerging(true)}>
+                  <Icon name="move" /> Merge into…
+                </button>
+              ))}
+
             {e.can_edit && (
               <div className="danger-zone">
                 <button
@@ -188,7 +240,33 @@ export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClos
                 >
                   <Icon name="trash" /> Forget this
                 </button>
-                <span className="faint small">You can undo it from Activity.</span>
+                {sure ? (
+                  <span className="confirm">
+                    Also removes its relationships, questions about it, and lines that mention it in your other entries.{" "}
+                    <button
+                      className="danger-button"
+                      onClick={() =>
+                        api
+                          .forgetEverything(e.id)
+                          .then(() => {
+                            touch();
+                            onClose();
+                          })
+                          .catch(onError)
+                      }
+                    >
+                      Forget everything
+                    </button>{" "}
+                    <button className="secondary" onClick={() => setSure(false)}>
+                      Cancel
+                    </button>
+                  </span>
+                ) : (
+                  <button className="link danger" onClick={() => setSure(true)}>
+                    Forget everything about this…
+                  </button>
+                )}
+                <span className="faint small">You can undo either from Activity.</span>
               </div>
             )}
           </div>
@@ -318,6 +396,56 @@ function NewTypeForm({ ctx, onAdded }: { ctx: Ctx; onAdded: (t: LinkType) => voi
         }
       >
         Add
+      </button>
+    </div>
+  );
+}
+
+function MergeForm({ ctx, entry, onCancel }: { ctx: Ctx; entry: EntryDetail; onCancel: () => void }) {
+  const { api, onError, open, touch } = ctx;
+  const [q, setQ] = useState("");
+  const [options, setOptions] = useState<{ id: string; title: string; kind: string }[]>([]);
+
+  useEffect(() => {
+    if (!q.trim()) return setOptions([]);
+    const t = setTimeout(() => {
+      api
+        .entries({ q, scope: entry.shared ? "shared" : "mine" })
+        .then((r) => setOptions(r.filter((x) => x.id !== entry.id && x.can_edit).slice(0, 8)))
+        .catch(() => setOptions([]));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [api, q, entry.id, entry.shared]);
+
+  return (
+    <div className="card link-form">
+      <p className="small">
+        Merge <strong>{entry.title}</strong> into another entry that's the same {entry.kind}. Its details, relationships and questions move over,
+        and this entry goes away. You can undo it from Activity.
+      </p>
+      <input autoFocus placeholder="The entry to keep" value={q} onChange={(ev) => setQ(ev.target.value)} />
+      <ul className="merge-options">
+        {options.map((o) => (
+          <li key={o.id}>
+            <button
+              className="secondary"
+              onClick={() =>
+                api
+                  .merge(entry.id, o.id)
+                  .then((kept) => {
+                    touch();
+                    open(kept.id);
+                  })
+                  .catch(onError)
+              }
+            >
+              Merge into {o.title} <span className="faint small">({o.kind})</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button className="link small" onClick={onCancel}>
+        Cancel
       </button>
     </div>
   );

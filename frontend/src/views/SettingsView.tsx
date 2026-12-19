@@ -54,6 +54,14 @@ export function SettingsView({ ctx, onSignOut }: { ctx: Ctx; onSignOut: () => vo
         <p className="muted small">
           Everything is private unless you make it public. Private entries are only for you, and for Amy when she's helping you.
         </p>
+        <div className="row">
+          <button className="secondary" onClick={() => api.downloadMine().catch(onError)}>
+            Download my brain
+          </button>
+          <span className="muted small">
+            Your entries, relationships, sources, questions and activity, as JSON. If your account is deleted, your brain is deleted with it.
+          </span>
+        </div>
       </section>
       {system?.admin && app && (
         <section className="card">
