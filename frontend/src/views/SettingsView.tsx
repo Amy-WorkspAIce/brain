@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { when, type AppSettings, type MySettings } from "../api";
 import type { Ctx } from "../App";
-import { SuiteThemeNote, useSuiteTheme } from "../suite/theme";
+import { SuiteThemeNote, useSuiteTheme } from "@amy-workspaice/suite/theme";
 
 export function SettingsView({ ctx, onSignOut }: { ctx: Ctx; onSignOut: () => void }) {
   const { api, system, onError, touch } = ctx;

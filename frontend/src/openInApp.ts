@@ -1,4 +1,4 @@
-import { hubOrigin } from "./suite/theme";
+import { hubOrigin } from "@amy-workspaice/suite/theme";
 
 const APP_NAMES: Record<string, string> = { docs: "Docs", sheets: "Sheets", slides: "Slides", tasks: "Tasks" };
 

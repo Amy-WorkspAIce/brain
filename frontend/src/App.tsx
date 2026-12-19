@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Api, AuthError, getApiKey, setApiKey, type SystemInfo } from "./api";
-import { useSuiteTheme } from "./suite/theme";
+import { useSuiteTheme } from "@amy-workspaice/suite/theme";
 import { Icon, type IconName } from "./icons";
 import { GraphView } from "./views/GraphView";
 import { ListView } from "./views/ListView";
