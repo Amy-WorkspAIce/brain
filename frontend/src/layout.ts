@@ -1,6 +1,9 @@
 /**
  * The map's force layout. Repulsion only looks at nodes in neighbouring grid cells (nodes further
  * apart than a cell don't push each other), so it stays near-linear with thousands of entries.
+ * Entries with many links get a territory sized by their link count: a link is as long as the two
+ * territories it joins, and territories that overlap push apart, so two busy entries sharing one
+ * neighbour sit apart with that neighbour between them.
  * Runs in a Web Worker (layout.worker.ts) so the page stays responsive.
  */
 
@@ -10,6 +13,47 @@ export type LayoutOut = { id: string; x: number; y: number }[];
 
 const CELL = 400;
 const REACH = CELL * CELL;
+const MAX_HUBS = 400;
+const PUSH = 80000;
+const PULL = 0.08;
+
+const reach = (degree: number) => 16 * Math.sqrt(degree);
+
+function seed(input: LayoutNode[], xs: Float64Array, ys: Float64Array, degree: Float64Array, near: number[][]) {
+  const n = input.length;
+  const done = new Uint8Array(n);
+  input.forEach((node, i) => {
+    if (node.x === undefined || node.y === undefined) return;
+    xs[i] = node.x;
+    ys[i] = node.y;
+    done[i] = 1;
+  });
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => degree[b] - degree[a]);
+  let spiral = 0;
+  for (const start of order) {
+    if (done[start]) continue;
+    const angle = spiral * 2.399;
+    const r = 120 * Math.sqrt(spiral + 1);
+    spiral++;
+    xs[start] = Math.cos(angle) * r;
+    ys[start] = Math.sin(angle) * r;
+    done[start] = 1;
+    const queue = [start];
+    for (let q = 0; q < queue.length; q++) {
+      const from = queue[q];
+      let k = 0;
+      for (const to of near[from]) {
+        if (done[to]) continue;
+        const a = k++ * 2.399 + from;
+        const d = 50 + reach(degree[from]) + reach(degree[to]);
+        xs[to] = xs[from] + Math.cos(a) * d;
+        ys[to] = ys[from] + Math.sin(a) * d;
+        done[to] = 1;
+        queue.push(to);
+      }
+    }
+  }
+}
 
 export function layout({ nodes: input, edges }: LayoutIn): LayoutOut {
   const n = input.length;
@@ -17,12 +61,22 @@ export function layout({ nodes: input, edges }: LayoutIn): LayoutOut {
   const ys = new Float64Array(n);
   const vx = new Float64Array(n);
   const vy = new Float64Array(n);
-  input.forEach((node, i) => {
-    const angle = i * 2.399;
-    const r = 30 * Math.sqrt(i + 1);
-    xs[i] = node.x ?? Math.cos(angle) * r;
-    ys[i] = node.y ?? Math.sin(angle) * r;
-  });
+  const degree = new Float64Array(n);
+  const near: number[][] = Array.from({ length: n }, () => []);
+  for (const [a, b] of edges) {
+    degree[a]++;
+    degree[b]++;
+    near[a].push(b);
+    near[b].push(a);
+  }
+  seed(input, xs, ys, degree, near);
+  const rest = edges.map(([a, b]) => 50 + reach(degree[a]) + reach(degree[b]));
+  const hubs = Array.from({ length: n }, (_, i) => i)
+    .filter((i) => degree[i] >= 3)
+    .sort((a, b) => degree[b] - degree[a])
+    .slice(0, MAX_HUBS);
+  const territory = new Float64Array(n);
+  for (const i of hubs) territory[i] = 80 + 2 * reach(degree[i]);
   const placed = input.filter((x) => x.x !== undefined).length;
   const steps = placed === n && n > 0 ? 60 : Math.min(300, 60 + n * 2);
   const grid = new Map<string, number[]>();
@@ -53,7 +107,7 @@ export function layout({ nodes: input, edges }: LayoutIn): LayoutOut {
               d2 = 0.5;
             }
             if (d2 > REACH) continue;
-            const f = 1800 / d2;
+            const f = PUSH / (d2 * Math.sqrt(d2));
             vx[i] += dx * f;
             vy[i] += dy * f;
             vx[j] -= dx * f;
@@ -62,16 +116,16 @@ export function layout({ nodes: input, edges }: LayoutIn): LayoutOut {
         }
       }
     }
-    for (const [a, b] of edges) {
+    edges.forEach(([a, b], e) => {
       const dx = xs[b] - xs[a];
       const dy = ys[b] - ys[a];
       const d = Math.sqrt(dx * dx + dy * dy) || 1;
-      const f = (d - 90) * 0.02;
+      const f = (d - rest[e]) * PULL;
       vx[a] += (dx / d) * f;
       vy[a] += (dy / d) * f;
       vx[b] -= (dx / d) * f;
       vy[b] -= (dy / d) * f;
-    }
+    });
     for (let i = 0; i < n; i++) {
       vx[i] -= xs[i] * 0.004;
       vy[i] -= ys[i] * 0.004;
@@ -81,6 +135,22 @@ export function layout({ nodes: input, edges }: LayoutIn): LayoutOut {
       ys[i] += (vy[i] / speed) * v;
       vx[i] *= 0.5;
       vy[i] *= 0.5;
+    }
+    for (let h = 0; h < hubs.length; h++) {
+      const i = hubs[h];
+      for (let g = h + 1; g < hubs.length; g++) {
+        const j = hubs[g];
+        const dx = xs[i] - xs[j];
+        const dy = ys[i] - ys[j];
+        const d = Math.sqrt(dx * dx + dy * dy) || 1;
+        const overlap = territory[i] + territory[j] - d;
+        if (overlap <= 0) continue;
+        const push = Math.min(overlap * 0.25, 20) / d;
+        xs[i] += dx * push;
+        ys[i] += dy * push;
+        xs[j] -= dx * push;
+        ys[j] -= dy * push;
+      }
     }
   }
   return input.map((node, i) => ({ id: node.id, x: xs[i], y: ys[i] }));

@@ -16,7 +16,8 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
 
 - **Map**: a force-directed graph of people, projects, organizations, places and more; tap a
   node to open it, drag to pan, pinch or scroll to zoom. Works on phones. Built for big brains:
-  the layout runs in the background and keeps nodes where they were; *Find on the map* focuses
+  the layout runs in the background and keeps nodes where they were; busy entries get room of
+  their own, so two hubs sharing one neighbour sit apart with it between them; *Find on the map* focuses
   on matches and their neighbours; opening an entry focuses on it (1 or 2 hops, or *Show
   everything*); over 300 entries the map starts as one bubble per kind. The files an entry was
   learned from show as squares; tap one to open it in its app (through Home).

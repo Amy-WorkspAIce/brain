@@ -1,6 +1,6 @@
 [project]
 name = "amy-brain"
-version = "0.3.1"
+version = "0.3.2"
 description = "Brain: a map of what Amy knows, for Amy-WorkspAIce."
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.11"
