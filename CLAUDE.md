@@ -35,3 +35,4 @@ plus shared knowledge (card AMY-124 in the AMY backlog).
   on declarations. A workaround, to-do or known limit goes on a card in the AMY backlog, never
   in a comment. Linter directives are fine. CI enforces it: `python scripts/no_comments.py` and
   `node ../scripts/no-comments.mjs` from `frontend/`.
+- Scripts print UTF-8 (AMY-186): every Python script's entry point calls `utf8_output()` first, which reconfigures stdout and stderr to UTF-8 with `errors="replace"` (copy it from `scripts/no_comments.py`), so non-ASCII text can't crash on a Windows console or a pipe. Node scripts already write UTF-8.

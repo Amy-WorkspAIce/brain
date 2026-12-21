@@ -19,7 +19,15 @@ KINDS = ["person", "project", "organization", "place", "fact", "decision", "even
 LINKS = ["works_on", "manages", "member_of", "related", "part_of", "depends_on", "knows"]
 
 
+def utf8_output() -> None:
+    """Print UTF-8 whatever the console's code page, so non-ASCII text can't crash (AMY-186)."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main() -> None:
+    utf8_output()
     data = Path(sys.argv[1])
     count = int(sys.argv[2]) if len(sys.argv) > 2 else 1000
     rnd = random.Random(7)  # noqa: S311
