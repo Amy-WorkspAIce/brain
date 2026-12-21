@@ -71,7 +71,8 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   `update_entry`, `forget_entry`, `ask_question`. With accounts, Amy works as the person she's
   helping (a hub access token), so she sees what they'd see.
 - Accounts from the hub (signed in from Home), service accounts with `brain:read` and
-  `brain:write` scopes, backups.
+  `brain:write` scopes, backups. A service account the hub sends without scopes may do nothing
+  (a 403 asks to update the Admin Dashboard, AMY-129).
 
 ## API
 

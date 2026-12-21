@@ -11,22 +11,60 @@
   "key_env": "AMY_API_KEY",
   "mcp": "/mcp",
   "requires": {
-    "ai": { "url_env": "AMY_AI_URL", "key_env": "AMY_AI_KEY", "optional": true },
-    "docs": { "url_env": "AMY_DOCS_URL", "key_env": "AMY_DOCS_KEY", "optional": true },
-    "sheets": { "url_env": "AMY_SHEETS_URL", "key_env": "AMY_SHEETS_KEY", "optional": true },
-    "slides": { "url_env": "AMY_SLIDES_URL", "key_env": "AMY_SLIDES_KEY", "optional": true },
-    "tasks": { "url_env": "AMY_TASKS_URL", "key_env": "AMY_TASKS_KEY", "optional": true }
+    "ai": {
+      "url_env": "AMY_AI_URL",
+      "key_env": "AMY_AI_KEY",
+      "optional": true
+    },
+    "docs": {
+      "url_env": "AMY_DOCS_URL",
+      "key_env": "AMY_DOCS_KEY",
+      "optional": true
+    },
+    "sheets": {
+      "url_env": "AMY_SHEETS_URL",
+      "key_env": "AMY_SHEETS_KEY",
+      "optional": true
+    },
+    "slides": {
+      "url_env": "AMY_SLIDES_URL",
+      "key_env": "AMY_SLIDES_KEY",
+      "optional": true
+    },
+    "tasks": {
+      "url_env": "AMY_TASKS_URL",
+      "key_env": "AMY_TASKS_KEY",
+      "optional": true
+    }
   },
   "provides": {
-    "brain": { "key_env": "AMY_API_KEY" }
+    "brain": {
+      "key_env": "AMY_API_KEY"
+    }
   },
   "service_accounts": "/api/service-accounts/hub",
   "scopes": [
-    { "id": "brain:read", "label": "Read the brain", "description": "Entries, relationships, questions and activity", "write": false },
-    { "id": "brain:write", "label": "Change the brain", "description": "Add, edit, link and forget entries; answer questions", "write": true }
+    {
+      "id": "brain:read",
+      "label": "Read the brain",
+      "description": "Entries, relationships, questions and activity",
+      "write": false,
+      "admin": false
+    },
+    {
+      "id": "brain:write",
+      "label": "Change the brain",
+      "description": "Add, edit, link and forget entries; answer questions",
+      "write": true,
+      "admin": false
+    }
   ],
   "features": [
-    { "id": "learning", "label": "Learning from work", "description": "Amy reads changed documents, sheets, slides and notes to fill in people's brains (needs the AI Platform)." }
+    {
+      "id": "learning",
+      "label": "Learning from work",
+      "description": "Amy reads changed documents, sheets, slides and notes to fill in people's brains (needs the AI Platform)."
+    }
   ],
   "available": true,
   "identity_env": "AMY_HUB_SECRET"
