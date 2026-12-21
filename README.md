@@ -12,7 +12,17 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   Private shared knowledge is for Amy to use, never to show: nobody can browse it.
 - Nobody can change someone else's entries. Admins can't read other people's private brains.
 
-## Features (v0.3)
+## Features (v0.4)
+
+- **You** (v0.4): every brain has one entry that is its owner, marked *You* and pinned to the
+  middle of the map. Your own person entry from Tasks becomes it. Facts and preferences Amy
+  learns about you are linked to it (*about*), and when Amy links "me" to something, it's you.
+- **Learning that checks itself** (v0.4): what a chat model wants to remember is checked in
+  code. Notes about what the assistant said or what you merely asked are dropped, and kind tags
+  left in titles ("Intel Arc Pro B70 (fact):") are taken out.
+- **Questions from gaps** (v0.4, no AI needed): someone or a pet named in a fact about you with
+  no entry of their own ("Tell me about Lauren, your sister?"), and people linked to nothing.
+  Answering makes or fills their entry and links it to you. Chats can leave questions too.
 
 - **Map**: a force-directed graph of people, projects, organizations, places and more; tap a
   node to open it, drag to pan, pinch or scroll to zoom. Works on phones. Built for big brains:
@@ -26,7 +36,9 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
 - **Search by meaning** (with an embedding model in the AI Platform, e.g. `nomic-embed-text`):
   "who handles invoices?" finds *Billing* even without the word. Without one, search uses words.
 - **Duplicates**: possible duplicates are listed in Everything; merge one entry into another
-  (relationships and sources move over) or say they're different. Undoable.
+  (relationships and sources move over), **relate** them instead (*A is part of B*, or
+  *related*), or say they're different. Undoable. Merging an entry that comes from Tasks
+  sticks: the next sync uses the entry you kept.
 - **Forget everything about this**: the entry, its relationships, its questions and mentions of
   it in your other entries. Undoable.
 - **Download my brain**: all your entries, relationships, sources, questions and activity as JSON
@@ -76,6 +88,7 @@ All routes need `Authorization: Bearer <key or session>`.
 | POST | `/api/entries/{id}/merge` | `{into}`: merge this entry into another. |
 | POST | `/api/entries/{id}/forget-everything` | Forget the entry and every mention of it. |
 | GET | `/api/duplicates`; POST `/api/duplicates/dismiss` | Possible duplicates; `{a, b}` aren't. |
+| POST | `/api/duplicates/relate` | `{a, b, type: part_of\|related}`: link them instead (a part of b). |
 | GET | `/api/search?q=&limit=` | For Home's search: `[{id, title, kind, snippet, open}]`. |
 | GET | `/api/me/export` | Download my brain (people only, not service keys). |
 | GET | `/api/graph?scope=&kind=&near=` | `{entries, links, types, sources}`. |
@@ -86,7 +99,7 @@ All routes need `Authorization: Bearer <key or session>`.
 | POST | `/api/questions/{id}/answer`, `/skip` | `{answer}`; `{mute}`. |
 | PUT | `/api/topics/muted` | `{topic, muted}`. |
 | POST | `/api/recall` | `{query, limit}` → `{entries, total, kinds, question}`: what Amy should know for a message (includes private shared knowledge, marked `background`). |
-| POST | `/api/learn` | `{add, update, forget, links, answered, source}`: what Amy learned in a chat → `{changes}`. |
+| POST | `/api/learn` | `{add, update, forget, links, answered, questions, source}`: what Amy learned in a chat → `{changes}`. Link ends "me"/"you" are the person's You entry; `questions` (up to 3) are `{text, topic, why}`. |
 | POST | `/api/import/memories` | `{memories: [{text, category}]}`: the AI Platform's old Memory, moved in. |
 | GET | `/api/activity` | Your changes and Amy's; `POST /api/activity/{id}/undo`. |
 | GET/PUT | `/api/me/settings` | `{auto_analyze, ask_first}`. |

@@ -36,6 +36,7 @@ export function KindPicker({ value, kinds, onChange }: { value: string; kinds: s
 export function Badges({ e }: { e: Entry }) {
   return (
     <span className="badges">
+      {e.you && <span className="tag you">You</span>}
       <span className={`kind kind-${e.kind}`}>{e.kind}</span>
       {e.visibility === "private" ? (
         <span className="tag" title="Only you see this; Amy can use it to help you">

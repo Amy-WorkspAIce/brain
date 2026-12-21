@@ -44,6 +44,26 @@ SENSITIVE = re.compile(
     re.I,
 )
 DEFAULTS = {"auto_analyze": True, "ask_first": False}
+SELF_WORDS = {"me", "you", "user", "the user", "myself", "i", "the person", "person", "owner"}
+ABOUT_YOU = ("fact", "preference")
+ABOUT_CHAT = re.compile(
+    r"\b(assistants?|chatbot|the ai|amy (said|says|explained|suggested|recommended|noted|compared)|"
+    r"i (explained|suggested|recommended|said|noted|told|compared)|"
+    r"user (asked|questioned|wondered|inquired)|(to|in|into) (your |the |their )?memory)\b",
+    re.I,
+)
+KIND_TAG = re.compile(r"\s*\((" + "|".join(KINDS) + r")\)\s*:?\s*", re.I)
+RELATIVES = (
+    "sister|brother|mother|mom|father|dad|wife|husband|partner|son|daughter|cousin|aunt|uncle|"
+    "grandmother|grandfather|grandma|grandpa|niece|nephew|friend|boss|manager"
+)
+FAMILY = re.compile(r"\b(?i:(" + RELATIVES + r"))(?:\s+(?i:named|called))?\s+([A-Z][a-z]+)")
+PETS = re.compile(
+    r"\b(?i:(cat|dog|pet|kitten|puppy|bird|rabbit|horse|hamster|parrot|turtle|snake))(?i:s)?\b"
+    r"[^.;]*?\b(?i:named|called)\s+([^.;]+)"
+)
+NAME = re.compile(r"\b[A-Z][a-z]+\b")
+NOT_NAMES = {"The", "And", "Or", "But", "With", "Who", "Both"}
 WORD = re.compile(r"[a-z0-9]+")
 QUESTION_STOP = set(
     "what who whom whose when where which why how does did do is are was were the and for with "
@@ -83,6 +103,30 @@ def as_amy():
 def kind_of(kind: str | None) -> str:
     k = (kind or "thing").strip().lower().replace(" ", "_")[:30]
     return k or "thing"
+
+
+def clean_learned(title: str, kind: str | None, details: str) -> tuple[str, str, str] | None:
+    """What a chat model wants to remember, checked in code (AMY-179): a kind tag left in the
+    title ("Intel Arc Pro B70 (fact):") is taken out, and anything about what the assistant said
+    or what the person merely asked is dropped. None when nothing is worth keeping."""
+    title = " ".join(str(title or "").split())
+    details = str(details or "").strip()
+    tag = KIND_TAG.search(title)
+    if tag:
+        rest = title[tag.end() :].strip()
+        kind = kind if kind_of(kind) in KINDS and kind else tag.group(1)
+        title = title[: tag.start()]
+        if rest and not details:
+            details = rest
+    title = title.strip().rstrip(":").strip()
+    if (
+        not title
+        or ABOUT_CHAT.search(f"{title}\n{details}")
+        or SENSITIVE.search(f"{title} {details}")
+    ):
+        return None
+    kind = kind_of(kind)
+    return title[:200], kind if kind in KINDS else "fact", details
 
 
 class Brain:
@@ -133,8 +177,107 @@ class Brain:
     def can_edit(self, e: dict) -> bool:
         return e["owner"] == self.me() or (e["owner"] == SHARED and self.admin())
 
+    def self_name(self, owner: str) -> str:
+        return (self.owner_name() or "You") if owner == OWNER else owner
+
+    def self_entry(self, owner: str | None = None, name: str | None = None) -> dict | None:
+        """The entry in a brain that is its owner ("You"), made the first time it's needed: a
+        person entry already called by their name (e.g. from Tasks) becomes it."""
+        owner = self.me() if owner is None else owner
+        if owner == SHARED:
+            return None
+        row = self.db.one(
+            "SELECT * FROM entries WHERE owner = ? AND self_of IS NOT NULL LIMIT 1", (owner,)
+        )
+        if row and row["title"] == "You" and self.self_name(owner) != "You":
+            self.db.update("entries", row["id"], {"title": self.self_name(owner)})
+            row = self.db.entry(row["id"])
+        if row:
+            return row
+        name = name or self.self_name(owner)
+        same = self.db.one(
+            "SELECT * FROM entries WHERE owner = ? AND kind = 'person' AND "
+            "lower(title) IN (lower(?), lower(?))",
+            (owner, name, self.self_name(owner)),
+        )
+        if same:
+            self.db.update("entries", same["id"], {"self_of": owner})
+            return self.db.entry(same["id"])
+        t = now()
+        row = {
+            "id": new_id(),
+            "owner": owner,
+            "kind": "person",
+            "title": name,
+            "details": "",
+            "visibility": "private",
+            "status": "active",
+            "source_app": None,
+            "source_id": None,
+            "source_label": None,
+            "created_by": "brain",
+            "created_at": t,
+            "updated_at": t,
+            "self_of": owner,
+        }
+        self.db.insert("entries", row)
+        return row
+
+    def is_self_ref(self, ref: str, owner: str | None = None) -> bool:
+        owner = self.me() if owner is None else owner
+        r = " ".join((ref or "").lower().split())
+        return r in SELF_WORDS or r in (self.self_name(owner).lower(), owner.lower())
+
+    def link_about_you(self, entry: dict) -> None:
+        """Link a fact or preference about the person to their You entry."""
+        if (
+            entry["kind"] not in ABOUT_YOU
+            or entry["owner"] != self.me()
+            or entry["owner"] == SHARED
+        ):
+            return
+        you = self.self_entry()
+        if you and you["id"] != entry["id"]:
+            try:
+                self.link(entry["id"], you["id"], "about")
+            except BrainError:
+                return
+
+    def link_loose(self) -> int:
+        """Once (Brain 0.4): give each brain its You entry and link the facts and preferences
+        Amy learned in chats, which were left floating, to it."""
+        if self.db.meta("selves_v1"):
+            return 0
+        owners = {r["owner"] for r in self.db.rows("SELECT DISTINCT owner FROM entries")}
+        linked = 0
+        for owner in (owners | {OWNER}) - {SHARED}:
+            you = self.self_entry(owner)
+            for e in self.db.rows(
+                "SELECT id FROM entries WHERE owner = ? AND source_app = 'ai-platform' AND "
+                "kind IN ('fact', 'preference') AND id != ?",
+                (owner, you["id"]),
+            ):
+                if self.db.one(
+                    "SELECT 1 FROM links WHERE (from_id = ? AND to_id = ?) OR "
+                    "(from_id = ? AND to_id = ?)",
+                    (e["id"], you["id"], you["id"], e["id"]),
+                ):
+                    continue
+                t = now()
+                self.db.insert(
+                    "links",
+                    {"id": new_id(), "owner": owner, "from_id": e["id"], "to_id": you["id"],
+                     "type": "about", "details": "", "since": None, "until": None,
+                     "visibility": "private", "status": "active", "created_by": "brain",
+                     "created_at": t, "updated_at": t},
+                )  # fmt: skip
+                linked += 1
+        self.db.set_meta("selves_v1", "1")
+        return linked
+
     def shown(self, e: dict) -> dict:
         return e | {
+            "you": bool(e.get("self_of")),
             "owner_name": self.owner_label(e["owner"]),
             "shared": e["owner"] == SHARED,
             "mine": e["owner"] == self.me(),
@@ -596,6 +739,12 @@ class Brain:
             (e["title"].lower(), e["kind"]): e
             for e in self.db.rows("SELECT * FROM entries WHERE owner = ?", (owner,))
         }
+        aliases = {
+            (r["title"], r["kind"]): r["entry_id"]
+            for r in self.db.rows(
+                "SELECT * FROM source_aliases WHERE owner = ? AND app = ?", (owner, app)
+            )
+        }
         added = changed = removed = 0
         wanted: dict[tuple[str, str], dict] = {}
         t = now()
@@ -606,7 +755,21 @@ class Brain:
             if not title:
                 continue
             key = (title.lower(), kind)
+            if item.get("self") and owner != SHARED:
+                e = self.self_entry(owner, title)
+                mine = e["source_app"] == app or not e["details"]
+                if (mine or e["details"].startswith("Working on, in Tasks:")) and e[
+                    "details"
+                ] != details:
+                    self.db.update("entries", e["id"], {"details": details, "updated_at": t})
+                    changed += 1
+                wanted[key] = e
+                continue
             e = existing.get(key)
+            kept = self.db.entry(aliases[key]) if e is None and key in aliases else None
+            if kept is not None:
+                wanted[key] = kept
+                continue
             if e is None:
                 e = {
                     "id": new_id(),
@@ -630,7 +793,16 @@ class Brain:
                 self.db.update("entries", e["id"], {"details": details, "updated_at": t})
                 changed += 1
             wanted[key] = e
+        wanted_ids = {e["id"] for e in wanted.values()}
         for key, e in existing.items():
+            if e["id"] in wanted_ids:
+                continue
+            if e.get("self_of"):
+                stale = e["details"].startswith("Working on, in Tasks:")
+                if stale and (e["source_app"] == app or e["source_app"] is None):
+                    self.db.update("entries", e["id"], {"details": "", "updated_at": t})
+                    changed += 1
+                continue
             if e["source_app"] == app and key not in wanted:
                 self.db.delete("entries", e["id"])
                 removed += 1
@@ -763,7 +935,7 @@ class Brain:
                 continue
         for item in found.get("update") or []:
             details = str(item.get("details") or "").strip()
-            if not details or SENSITIVE.search(details):
+            if not details or SENSITIVE.search(details) or ABOUT_CHAT.search(details):
                 continue
             try:
                 e = self.update(str(item.get("id") or ""), {"details": details})
@@ -771,14 +943,22 @@ class Brain:
                 continue
             changes.append({"action": "updated", "text": f"{e['title']}: {details}", "id": e["id"]})
         for item in found.get("add") or []:
-            title = str(item.get("title") or "").strip()
-            details = str(item.get("details") or "").strip()
-            if not title or SENSITIVE.search(f"{title} {details}"):
+            clean = clean_learned(item.get("title"), item.get("kind"), item.get("details"))
+            if clean is None:
+                continue
+            title, kind, details = clean
+            if kind == "person" and self.is_self_ref(title):
+                you = self.self_entry()
+                if not details or you is None or details in you["details"]:
+                    continue
+                e = self.update(you["id"], {"details": tidy(f"{you['details']}\n\n{details}")})
+                changes.append({"action": "updated", "text": f"You: {details}", "id": e["id"]})
                 continue
             try:
-                e = self.add(title, item.get("kind"), details, source=source)
+                e = self.add(title, kind, details, source=source)
             except BrainError:
                 continue
+            self.link_about_you(e)
             action = "proposed" if e["status"] == "proposed" else "remembered"
             text = f"{e['title']}: {details}" if details else e["title"]
             changes.append({"action": action, "text": text, "id": e["id"]})
@@ -791,13 +971,26 @@ class Brain:
             except BrainError:
                 continue
             changes.append({"action": "answered", "text": q["text"], "id": q["id"]})
-        for item in found.get("links") or []:
+        for item in (found.get("questions") or [])[:3]:
             try:
-                lk = self.link(
-                    str(item.get("from") or ""),
-                    str(item.get("to") or ""),
-                    str(item.get("type") or "related"),
+                q = self.ask(
+                    str(item.get("text") or ""),
+                    str(item.get("topic") or ""),
+                    why=str(item.get("why") or ""),
                 )
+            except BrainError:
+                continue
+            if q:
+                changes.append({"action": "asked", "text": q["text"], "id": q["id"]})
+        you = None
+        for item in found.get("links") or []:
+            ends = [str(item.get("from") or ""), str(item.get("to") or "")]
+            for i, end in enumerate(ends):
+                if self.is_self_ref(end):
+                    you = you or self.self_entry()
+                    ends[i] = you["id"] if you else end
+            try:
+                lk = self.link(ends[0], ends[1], str(item.get("type") or "related"))
             except BrainError:
                 continue
             a, b = self.db.entry(lk["from_id"]), self.db.entry(lk["to_id"])
@@ -1000,7 +1193,22 @@ class Brain:
         aka = f"Also called {gone['title']}."
         if gone["title"].lower() != keep["title"].lower() and aka not in details:
             details = tidy(f"{details}\n\n{aka}")
-        self.db.update("entries", keep_id, {"details": details[:20000], "updated_at": now()})
+        moved_self = bool(gone.get("self_of")) and not keep.get("self_of")
+        fields = {"details": details[:20000], "updated_at": now()}
+        self.db.update(
+            "entries", keep_id, fields | ({"self_of": gone["self_of"]} if moved_self else {})
+        )
+        alias = None
+        if gone["source_app"]:
+            alias = [gone["owner"], gone["source_app"], gone["title"].lower(), gone["kind"]]
+            self.db.run(
+                "INSERT OR REPLACE INTO source_aliases (owner, app, title, kind, entry_id) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (*alias, keep_id),
+            )
+        self.db.run(
+            "UPDATE source_aliases SET entry_id = ? WHERE entry_id = ?", (keep_id, merged_id)
+        )
         self.db.delete("entries", merged_id)
         self.db.run(
             "DELETE FROM not_duplicates WHERE a IN (?, ?) AND b IN (?, ?)",
@@ -1019,6 +1227,7 @@ class Brain:
                 "questions": questions,
                 "sources": sources,
                 "moved_sources": moved,
+                "alias": alias,
             },
         )
         return self.detail(keep_id)
@@ -1029,6 +1238,11 @@ class Brain:
             raise BrainError("It's already back.")
         if self.db.entry(keep["id"]) is None:
             raise BrainError("The entry it was merged into is gone, so this can't be undone.")
+        if before.get("alias"):
+            self.db.run(
+                "DELETE FROM source_aliases WHERE owner = ? AND app = ? AND title = ? AND kind = ?",
+                tuple(before["alias"]),
+            )
         self.db.insert("entries", before["entry"])
         self.db.update("entries", keep["id"], {k: v for k, v in keep.items() if k != "id"})
         for app, item in before.get("moved_sources", []):
@@ -1090,6 +1304,15 @@ class Brain:
             "INSERT OR IGNORE INTO not_duplicates (owner, a, b) VALUES (?, ?, ?)",
             (a["owner"], first, second),
         )
+
+    def relate(self, a_id: str, b_id: str, type_: str) -> dict:
+        """A possible duplicate that is really two related things: link them instead."""
+        if type_ not in ("part_of", "related"):
+            raise BrainError("Relate them as part_of or related.")
+        a, b = self.entry(a_id, edit=True), self.entry(b_id, edit=True)
+        lk = self.link(a["id"], b["id"], type_)
+        self.not_duplicate(a["id"], b["id"])
+        return lk
 
     def forget_about(self, entry_id: str) -> dict:
         """Forget an entry with all its links, the questions about it, and the lines that
@@ -1216,7 +1439,8 @@ class Brain:
                 continue
             title = text if len(text) <= 80 else text[:79].rsplit(" ", 1)[0] + "…"
             kind = "preference" if m.get("category") == "preferences" else "fact"
-            self.add(title, kind, text if title != text else "", source=source, proposed=False)
+            e = self.add(title, kind, text if title != text else "", source=source, proposed=False)
+            self.link_about_you(e)
             n += 1
         return n
 
@@ -1282,6 +1506,7 @@ class Brain:
         why: str = "",
         weight: float = 1.0,
         owner: str | None = None,
+        subject: dict | None = None,
     ) -> dict | None:
         """Add a question for this person (None if the topic is muted or it was asked)."""
         owner = self.me() if owner is None else owner
@@ -1309,6 +1534,7 @@ class Brain:
             "answer": None,
             "created_at": now(),
             "closed_at": None,
+            "subject": json.dumps(subject) if subject else None,
         }
         self.db.insert("questions", row)
         return row
@@ -1334,6 +1560,8 @@ class Brain:
         self.db.update(
             "questions", qid, {"status": "answered", "answer": answer, "closed_at": now()}
         )
+        if q.get("subject"):
+            return self._answer_subject(q, json.loads(q["subject"]), answer)
         about = self.db.entry(q["about"]) if q["about"] else None
         if about and self.can_edit(about):
             note = f"{q['text']}\n{answer}"
@@ -1343,6 +1571,91 @@ class Brain:
         title = (q["topic"] or q["text"]).strip().rstrip("?")[:200]
         e = self.add(title, "fact", f"{q['text']}\n{answer}", proposed=False)
         return {"answered": True, "entry": e["id"]}
+
+    def _answer_subject(self, q: dict, subject: dict, answer: str) -> dict:
+        """An answer about someone or something in your life: it goes into their entry (made
+        if needed), linked to you."""
+        note = f"{q['text']}\n{answer}"
+        kind = kind_of(subject.get("kind"))
+        e = self.find_same(self.me(), str(subject["title"]), kind)
+        if e is None:
+            e = self.add(str(subject["title"]), kind, note, proposed=False)
+        elif answer not in e["details"]:
+            e = self.update(e["id"], {"details": tidy(f"{e['details']}\n\n{note}")})
+        you = self.self_entry()
+        if you and subject.get("link") and you["id"] != e["id"]:
+            ends = (e["id"], you["id"]) if subject.get("to_you") else (you["id"], e["id"])
+            try:
+                self.link(*ends, str(subject["link"]))
+            except BrainError:
+                pass
+        return {"answered": True, "entry": e["id"]}
+
+    def gaps(self, owner: str) -> list[dict]:
+        """Questions for obvious gaps, found without AI: someone or a pet named in a fact
+        about you with no entry of their own, and people with no links at all."""
+        rows = self.db.rows("SELECT * FROM entries WHERE owner = ? AND status = 'active'", (owner,))
+        titles = {r["title"].lower() for r in rows} | {self.self_name(owner).lower()}
+        out: list[dict] = []
+        for e in rows:
+            if e["kind"] not in ABOUT_YOU:
+                continue
+            text = f"{e['title']}. {e['details']}"
+            found = [(m.group(2), m.group(1).lower()) for m in FAMILY.finditer(text)]
+            pets = [
+                (name, m.group(1).lower())
+                for m in PETS.finditer(text)
+                for name in NAME.findall(m.group(2))
+            ]
+            for name, rel in found + pets:
+                if name in NOT_NAMES or name.lower() in titles:
+                    continue
+                titles.add(name.lower())
+                pet = (name, rel) in pets
+                link = "owns" if pet else {"friend": "friend_of", "boss": "manages",
+                                           "manager": "manages"}.get(rel, "family_of")  # fmt: skip
+                out.append({
+                    "text": f"Tell me about {name}, your {rel}?",
+                    "topic": "pets" if pet else "family" if link == "family_of" else "people",
+                    "why": f"{name} comes up in “{e['title']}” but has no entry yet.",
+                    "about": None,
+                    "subject": {"title": name, "kind": "thing" if pet else "person",
+                                "link": link, "to_you": link == "manages"},
+                })  # fmt: skip
+        linked = {
+            i
+            for r in self.db.rows("SELECT from_id, to_id FROM links WHERE owner = ?", (owner,))
+            for i in (r["from_id"], r["to_id"])
+        }
+        for e in rows:
+            if e["kind"] == "person" and not e.get("self_of") and e["id"] not in linked:
+                out.append({
+                    "text": f"How do you know {e['title']}?",
+                    "topic": "people",
+                    "why": f"{e['title']} isn't connected to anything yet.",
+                    "about": e["id"],
+                    "subject": {"title": e["title"], "kind": "person", "link": "knows"},
+                })  # fmt: skip
+        return out
+
+    def ask_gaps(self, per_brain: int = 3) -> int:
+        """Ask a few gap questions in every brain that learns on its own. Muted topics and
+        questions already asked (answered or skipped) are left out."""
+        owners = {r["owner"] for r in self.db.rows("SELECT DISTINCT owner FROM entries")}
+        asked = 0
+        for owner in owners - {SHARED}:
+            if not self.settings(owner).get("auto_analyze", True):
+                continue
+            self.self_entry(owner)
+            n = 0
+            for g in self.gaps(owner):
+                if n >= per_brain:
+                    break
+                q = self.ask(g["text"], g["topic"], g["about"], g["why"], owner=owner,
+                             subject=g["subject"])  # fmt: skip
+                n += q is not None
+            asked += n
+        return asked
 
     def skip(self, qid: str, mute: bool = False) -> dict:
         q = self.question(qid)

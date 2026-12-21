@@ -10,7 +10,7 @@ import { NewEntryForm } from "./NewEntryForm";
 const GROUP_OVER = 300;
 
 type Shown =
-  | { type: "entry"; id: string; title: string; kind: string; degree: number }
+  | { type: "entry"; id: string; title: string; kind: string; degree: number; you: boolean }
   | { type: "file"; id: string; title: string; source: GraphSource }
   | { type: "group"; id: string; title: string; kind: string; count: number };
 type Edge = { id: string; from: string; to: string; label?: string; dashed?: boolean };
@@ -161,7 +161,7 @@ export function GraphView({ ctx, selected }: { ctx: Ctx; selected: string | null
       degree.set(l.to_id, (degree.get(l.to_id) ?? 0) + 1);
       edges.push({ id: l.id, from: l.from_id, to: l.to_id, label: labels.get(l.type) ?? l.type });
     }
-    for (const e of entries) shown.push({ type: "entry", id: e.id, title: e.title, kind: e.kind, degree: degree.get(e.id) ?? 0 });
+    for (const e of entries) shown.push({ type: "entry", id: e.id, title: e.title, kind: e.kind, degree: degree.get(e.id) ?? 0, you: !!e.you });
     if (files) {
       for (const s of graph.sources ?? []) {
         const fed = s.entries.filter((x) => ids.has(x));
@@ -177,7 +177,7 @@ export function GraphView({ ctx, selected }: { ctx: Ctx; selected: string | null
     if (!graph) return null;
     const index = new Map(shown.map((s, i) => [s.id, i]));
     return {
-      nodes: shown.map((s) => ({ id: s.id })),
+      nodes: shown.map((s) => ({ id: s.id, pin: s.type === "entry" && s.you })),
       edges: edges.map((e) => [index.get(e.from)!, index.get(e.to)!] as [number, number]).filter(([a, b]) => a !== undefined && b !== undefined),
     };
   }, [graph, shown, edges]);
@@ -345,7 +345,7 @@ export function GraphView({ ctx, selected }: { ctx: Ctx; selected: string | null
             {shown.map((s) => {
               const p = placed.get(s.id);
               if (!p) return null;
-              const cls = `node ${s.id === selected ? "selected" : ""} ${near && !near.has(s.id) ? "dim" : ""} ${s.type}`;
+              const cls = `node ${s.id === selected ? "selected" : ""} ${near && !near.has(s.id) ? "dim" : ""} ${s.type} ${s.type === "entry" && s.you ? "you" : ""}`;
               const name = s.title.length > 28 ? `${s.title.slice(0, 27)}…` : s.title;
               return (
                 <g
@@ -358,8 +358,11 @@ export function GraphView({ ctx, selected }: { ctx: Ctx; selected: string | null
                 >
                   {s.type === "entry" && (
                     <>
+                      {s.you && <circle className="you-ring" r={12 + Math.min(10, Math.sqrt(s.degree) * 3)} />}
                       <circle r={6 + Math.min(10, Math.sqrt(s.degree) * 3)} style={{ fill: colorOf(s.kind) }} />
-                      {(view.k > 0.6 || near?.has(s.id) || focus) && <text y={6 + Math.min(10, Math.sqrt(s.degree) * 3) + 13}>{name}</text>}
+                      {(s.you || view.k > 0.6 || near?.has(s.id) || focus) && (
+                        <text y={(s.you ? 12 : 6) + Math.min(10, Math.sqrt(s.degree) * 3) + 13}>{s.you ? `You · ${name}` : name}</text>
+                      )}
                     </>
                   )}
                   {s.type === "file" && (

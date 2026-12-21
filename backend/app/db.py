@@ -4,6 +4,10 @@
 again replaces its own part and a deleted file can be noticed. ``entry_vectors`` holds one
 embedding per entry for search by meaning.
 
+``entries.self_of`` marks the one entry in each brain that is its owner ("You").
+``source_aliases`` remembers entries a source (Tasks) wrote that someone merged into another
+entry, so the next sync uses the kept entry instead of making the merged one again.
+
 ``owner`` is the account an entry belongs to, or '' for the install's shared knowledge (set by
 admins). ``visibility`` is 'private' (only the owner, and their Amy) or 'public' (everyone
 signed in here); every entry starts private. ``status`` is 'active', or 'proposed' while it
@@ -138,6 +142,14 @@ CREATE TABLE IF NOT EXISTS not_duplicates (
     b TEXT NOT NULL,
     PRIMARY KEY (owner, a, b)
 );
+CREATE TABLE IF NOT EXISTS source_aliases (
+    owner TEXT NOT NULL,
+    app TEXT NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    PRIMARY KEY (owner, app, title, kind)
+);
 CREATE TABLE IF NOT EXISTS entry_vectors (
     entry_id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
     model TEXT NOT NULL,
@@ -197,6 +209,10 @@ class Database:
             columns = {r[1] for r in db.execute("PRAGMA table_info(links)")}
             if "source" not in columns:
                 db.execute("ALTER TABLE links ADD COLUMN source TEXT")
+            for table, column in (("entries", "self_of"), ("questions", "subject")):
+                have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+                if column not in have:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
     @contextmanager
     def connect(self):

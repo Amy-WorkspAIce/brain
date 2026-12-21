@@ -19,6 +19,7 @@ export function ListView({ ctx }: { ctx: Ctx }) {
   }, [api, changed, onError]);
 
   const merge = (from: string, into: string) => api.merge(from, into).then(touch).catch(onError);
+  const relate = (a: string, b: string, type: "part_of" | "related") => api.relate(a, b, type).then(touch).catch(onError);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -91,7 +92,7 @@ export function ListView({ ctx }: { ctx: Ctx }) {
       {dupes.length > 0 && (
         <section className="card proposals">
           <h2>Possible duplicates</h2>
-          <p className="muted small">These look like the same thing. Merge them to keep one, or say they're different.</p>
+          <p className="muted small">These look like the same thing. Merge them to keep one, link them if one is part of the other or they're related, or say they're different.</p>
           {dupes.slice(0, 10).map(({ a, b }) => (
             <div key={`${a.id}-${b.id}`} className="proposal">
               <span>
@@ -111,6 +112,25 @@ export function ListView({ ctx }: { ctx: Ctx }) {
                 <button className="secondary" onClick={() => void merge(b.id, a.id)}>
                   Keep {a.title}
                 </button>
+                <select
+                  aria-label={`Relate ${a.title} and ${b.title}`}
+                  value=""
+                  onChange={(ev) => {
+                    const how = ev.target.value;
+                    if (how === "a-in-b") void relate(a.id, b.id, "part_of");
+                    if (how === "b-in-a") void relate(b.id, a.id, "part_of");
+                    if (how === "related") void relate(a.id, b.id, "related");
+                  }}
+                >
+                  <option value="">Relate…</option>
+                  <option value="a-in-b">
+                    {a.title} is part of {b.title}
+                  </option>
+                  <option value="b-in-a">
+                    {b.title} is part of {a.title}
+                  </option>
+                  <option value="related">They're related</option>
+                </select>
                 <button
                   className="link"
                   onClick={() =>

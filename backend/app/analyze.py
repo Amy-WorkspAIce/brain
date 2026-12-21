@@ -219,6 +219,8 @@ class Analyzer:
         read = added = 0
         try:
             await self.sync_tasks()
+            self.brain.link_loose()
+            self.status["asked"] = self.brain.ask_gaps()
             await self.check_gone()
             if self.meaning is not None:
                 self.status["indexed"] = await self.meaning.index()

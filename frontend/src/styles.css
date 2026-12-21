@@ -109,6 +109,9 @@ a.button.disabled { opacity: 0.45; pointer-events: none; }
 .node circle { stroke: var(--night-000); stroke-width: 2; }
 .node text { font-size: 12px; fill: var(--ink); text-anchor: middle; paint-order: stroke; stroke: var(--night-000); stroke-width: 3px; }
 .node.selected circle { stroke: var(--ink); stroke-width: 3; }
+.node.you circle.you-ring { fill: none; stroke: var(--magenta); stroke-width: 2; stroke-dasharray: 4 3; }
+.node.you text { font-weight: 700; }
+.tag.you { color: var(--magenta); border-color: var(--magenta); }
 .dim { opacity: 0.2; }
 .empty { display: flex; flex-direction: column; gap: var(--space-2); max-width: 560px; margin-top: var(--space-6); }
 

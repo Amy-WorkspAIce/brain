@@ -58,6 +58,7 @@ class TasksReader:
             names = {}
         brains: dict[str, tuple[list[dict], list]] = defaultdict(lambda: ([], []))
         work: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+        who_of: dict[str, str] = {}
         for p in await self.get("/api/projects"):
             if p.get("archived_at"):
                 continue
@@ -71,6 +72,7 @@ class TasksReader:
                 if not t.get("deleted_at")
             ]
             entries, links, people = self.project(p, tasks, names)
+            who_of |= {names.get(u, u): u for u in self.assignees(tasks)}
             for owner in readers:
                 brains[owner][0].extend(entries)
                 brains[owner][1].extend(links)
@@ -82,8 +84,19 @@ class TasksReader:
                 shown = lines[:PER_PERSON]
                 more = f" (+{len(lines) - len(shown)} more)" if len(lines) > len(shown) else ""
                 details = "Working on, in Tasks: " + "; ".join(shown) + more
-                entries.append({"title": person, "kind": "person", "details": details})
+                you = (
+                    person in who_of and owner != SHARED and self.brain_of(who_of[person]) == owner
+                )
+                entries.append({"title": person, "kind": "person", "details": details, "self": you})
         return dict(brains)
+
+    @staticmethod
+    def assignees(tasks: list[dict]) -> set[str]:
+        return {
+            (t.get("assignee") or "").strip()
+            for t in tasks
+            if (t.get("assignee") or "").strip() not in ("", "me")
+        }
 
     def project(self, p: dict, tasks: list[dict], names: dict[str, str]):
         category = {s["id"]: s.get("category") for s in p.get("statuses") or []}

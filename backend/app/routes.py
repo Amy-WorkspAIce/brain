@@ -148,6 +148,18 @@ async def not_duplicates(request: Request, body: NotSame) -> Response:
     return Response(status_code=204)
 
 
+class RelateIn(BaseModel):
+    a: str = Field(min_length=1, max_length=40)
+    b: str = Field(min_length=1, max_length=40)
+    type: str = Field(default="related", max_length=30)
+
+
+@router.post("/duplicates/relate", status_code=201)
+async def relate_duplicates(request: Request, body: RelateIn) -> dict:
+    """Not the same thing, but related: link ``a`` to ``b`` (part_of or related)."""
+    return _run(_brain(request).relate, body.a, body.b, body.type)
+
+
 @router.get("/search")
 async def search(request: Request, q: str = "", limit: int = 20) -> list[dict]:
     """For Home's search: entries you may browse, with a snippet and where they open."""
@@ -325,12 +337,19 @@ class LearnAnswer(BaseModel):
     answer: str = Field(max_length=5000)
 
 
+class LearnQuestion(BaseModel):
+    text: str = Field(max_length=500)
+    topic: str = Field(default="", max_length=60)
+    why: str = Field(default="", max_length=300)
+
+
 class LearnIn(BaseModel):
     answered: list[LearnAnswer] = Field(default=[], max_length=5)
     add: list[LearnEntry] = Field(default=[], max_length=20)
     update: list[LearnUpdate] = Field(default=[], max_length=20)
     forget: list[str] = Field(default=[], max_length=20)
     links: list[LearnLink] = Field(default=[], max_length=20)
+    questions: list[LearnQuestion] = Field(default=[], max_length=3)
     source: LearnSource | None = None
 
 

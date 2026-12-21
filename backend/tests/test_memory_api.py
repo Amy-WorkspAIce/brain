@@ -103,4 +103,6 @@ def test_import_old_memories(client):
     assert client.post(
         "/api/import/memories", headers=AUTH, json={"memories": memories}
     ).json() == {"imported": 2}
-    assert len(client.get("/api/entries", headers=alex).json()) == 2
+    client.app.state.brain.self_entry("@owner")
+    after = client.get("/api/entries", headers=alex).json()
+    assert len(after) == 3 and [e["title"] for e in after if e["you"]] == ["alex"]

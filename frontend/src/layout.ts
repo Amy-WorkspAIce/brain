@@ -7,7 +7,7 @@
  * Runs in a Web Worker (layout.worker.ts) so the page stays responsive.
  */
 
-export type LayoutNode = { id: string; x?: number; y?: number; weight?: number };
+export type LayoutNode = { id: string; x?: number; y?: number; weight?: number; pin?: boolean };
 export type LayoutIn = { nodes: LayoutNode[]; edges: [number, number][] };
 export type LayoutOut = { id: string; x: number; y: number }[];
 
@@ -70,6 +70,9 @@ export function layout({ nodes: input, edges }: LayoutIn): LayoutOut {
     near[b].push(a);
   }
   seed(input, xs, ys, degree, near);
+  const pinned = input.map((node) => !!node.pin);
+  const hold = () => pinned.forEach((p, i) => p && ((xs[i] = 0), (ys[i] = 0)));
+  hold();
   const rest = edges.map(([a, b]) => 50 + reach(degree[a]) + reach(degree[b]));
   const hubs = Array.from({ length: n }, (_, i) => i)
     .filter((i) => degree[i] >= 3)
@@ -152,6 +155,7 @@ export function layout({ nodes: input, edges }: LayoutIn): LayoutOut {
         ys[j] -= dy * push;
       }
     }
+    hold();
   }
   return input.map((node, i) => ({ id: node.id, x: xs[i], y: ys[i] }));
 }

@@ -134,7 +134,9 @@ def test_each_person_gets_the_projects_they_can_see(setup):
     assert "WEB-2 Mockups [In progress]" in s[("Sam Lee", "person")]["details"]
     assert "WEB-4" not in s[("Sam Lee", "person")]["details"]
     assert "1 in progress" in s[("Website relaunch", "project")]["details"]
-    assert all(e["visibility"] == "private" and e["created_by"] == "Tasks" for e in s.values())
+    assert all(e["visibility"] == "private" for e in s.values())
+    assert all(e["created_by"] == "Tasks" for e in s.values() if not e["you"])
+    assert s[("Sam Lee", "person")]["you"] and not s[("kim", "person")]["you"]
 
     k = mine(client, kim)
     assert set(k) == {("Server ops", "project"), ("kim", "person")}
@@ -165,7 +167,8 @@ def test_second_pass_replaces_instead_of_piling_up(setup):
     fake.tasks["WEB"] = [task("WEB-2", "Mockups", "sam", "done")]
     asyncio.run(client.app.state.analyzer.round())
     s = mine(client, sam)
-    assert set(s) == {("Website relaunch", "project"), ("Design", "project")}
+    assert set(s) == {("Website relaunch", "project"), ("Design", "project"), ("Sam Lee", "person")}
+    assert s[("Sam Lee", "person")]["you"] and s[("Sam Lee", "person")]["details"] == ""
     assert s[("Design", "project")]["id"] == own["id"]
     assert "0 open" in s[("Website relaunch", "project")]["details"]
     assert client.get("/api/graph", headers=sam).json()["links"] == []
@@ -180,3 +183,24 @@ def test_learning_off_leaves_a_brain_alone(setup):
     client.put("/api/me/settings", headers=sam, json={"auto_analyze": False})
     asyncio.run(client.app.state.analyzer.round())
     assert mine(client, sam) == {}
+
+
+def test_a_merged_tasks_entry_stays_merged(setup):
+    client, fake = setup
+    sam = person(client, "sam")
+    person(client, "alex", "admin")
+    fake.tasks["WEB"].append(task("WEB-9", "Design revamp", type_="epic"))
+    asyncio.run(client.app.state.analyzer.round())
+    s = mine(client, sam)
+    gone, keep = s[("Design revamp", "project")], s[("Design", "project")]
+    assert client.post(f"/api/entries/{gone['id']}/merge", headers=sam, json={"into": keep["id"]})
+    asyncio.run(client.app.state.analyzer.round())
+    s = mine(client, sam)
+    assert ("Design revamp", "project") not in s and ("Design", "project") in s
+    links = client.get("/api/graph", headers=sam).json()["links"]
+    assert [lk["type"] for lk in links if lk["from_id"] == keep["id"]] == ["part_of"]
+    log = client.get("/api/activity", headers=sam).json()
+    merged = next(a for a in log if a["action"] == "merged")
+    assert client.post(f"/api/activity/{merged['id']}/undo", headers=sam).status_code == 200
+    asyncio.run(client.app.state.analyzer.round())
+    assert ("Design revamp", "project") in mine(client, sam)
