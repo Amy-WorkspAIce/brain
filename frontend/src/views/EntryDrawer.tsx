@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { KINDS, when, type EntryDetail, type LinkType } from "../api";
 import type { Ctx } from "../App";
-import { Icon } from "../icons";
+import { Icon } from "@amy-workspaice/suite/icons";
 import { appName, openInApp } from "../openInApp";
 import { Badges } from "./common";
 

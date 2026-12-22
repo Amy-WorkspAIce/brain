@@ -1,5 +1,5 @@
 import type { Entry, Scope } from "../api";
-import { Icon } from "../icons";
+import { Icon } from "@amy-workspaice/suite/icons";
 
 export const SCOPES: [Scope, string][] = [
   ["all", "Everything I can see"],

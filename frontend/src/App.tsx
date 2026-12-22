@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Api, AuthError, getApiKey, setApiKey, type SystemInfo } from "./api";
 import { useSuiteTheme } from "@amy-workspaice/suite/theme";
-import { Icon, type IconName } from "./icons";
+import { Icon, type IconName } from "@amy-workspaice/suite/icons";
 import { GraphView } from "./views/GraphView";
 import { ListView } from "./views/ListView";
 import { QuestionsView } from "./views/QuestionsView";

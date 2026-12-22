@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { when, type Activity } from "../api";
 import type { Ctx } from "../App";
-import { Icon } from "../icons";
+import { Icon } from "@amy-workspaice/suite/icons";
 
 export function ActivityView({ ctx }: { ctx: Ctx }) {
   const { api, onError, open, changed, touch } = ctx;
