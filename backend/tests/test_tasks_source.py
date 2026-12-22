@@ -80,6 +80,7 @@ class FakeTasks:
                         "statuses": STATUSES,
                         "archived_at": None,
                     }
+                    | {f: p[f] for f in ("kind", "personal") if f in p}
                     for k, p in self.projects.items()
                 ],
             )
@@ -204,3 +205,91 @@ def test_a_merged_tasks_entry_stays_merged(setup):
     assert client.post(f"/api/activity/{merged['id']}/undo", headers=sam).status_code == 200
     asyncio.run(client.app.state.analyzer.round())
     assert ("Design revamp", "project") in mine(client, sam)
+
+
+def add_lists(fake):
+    fake.projects["GROC"] = {
+        "name": "Groceries",
+        "owner": "alex",
+        "shares": [{"username": "sam", "role": "editor"}],
+        "description": "",
+        "kind": "list",
+    }
+    fake.projects["ME"] = {
+        "name": "My tasks",
+        "owner": "sam",
+        "shares": [],
+        "description": "Your own to-dos.",
+        "personal": 1,
+    }
+    fake.tasks["GROC"] = [task("GROC-1", "Milk", "sam")]
+    fake.tasks["ME"] = [task("ME-1", "Call the bank", "sam")]
+
+
+def test_lists_are_not_learned_as_projects(setup):
+    client, fake = setup
+    sam = person(client, "sam")
+    person(client, "alex", "admin")
+    add_lists(fake)
+    asyncio.run(client.app.state.analyzer.round())
+    s = mine(client, sam)
+    assert ("Groceries", "project") not in s and ("My tasks", "project") not in s
+    work = s[("Sam Lee", "person")]["details"]
+    assert "Milk" not in work and "Call the bank" not in work and "WEB-2" in work
+
+
+def test_lists_learned_before_are_tidied_unless_edited(setup):
+    client, fake = setup
+    sam = person(client, "sam")
+    person(client, "alex", "admin")
+    add_lists(fake)
+    for k in ("GROC", "ME"):
+        fake.projects[k].pop("kind", None)
+        fake.projects[k].pop("personal", None)
+    fake.projects["ME"]["owner"] = "sam"
+    asyncio.run(client.app.state.analyzer.round())
+    s = mine(client, sam)
+    assert ("Groceries", "project") in s and ("My tasks", "project") in s
+    edited = s[("My tasks", "project")]
+    r = client.patch(
+        f"/api/entries/{edited['id']}", headers=sam, json={"details": "Where my errands live."}
+    )
+    assert r.status_code == 200
+    add_lists(fake)
+    asyncio.run(client.app.state.analyzer.round())
+    s = mine(client, sam)
+    assert ("Groceries", "project") not in s
+    assert s[("My tasks", "project")]["details"] == "Where my errands live."
+    assert s[("My tasks", "project")]["source_label"] == "Tasks"
+
+
+def test_an_edited_project_is_kept_after_a_rename(setup):
+    client, fake = setup
+    sam = person(client, "sam")
+    person(client, "alex", "admin")
+    asyncio.run(client.app.state.analyzer.round())
+    e = mine(client, sam)[("Website relaunch", "project")]
+    client.patch(f"/api/entries/{e['id']}", headers=sam, json={"title": "Site"})
+    asyncio.run(client.app.state.analyzer.round())
+    s = mine(client, sam)
+    assert ("Site", "project") in s and ("Website relaunch", "project") not in s
+    log = client.get("/api/activity", headers=sam).json()
+    changed = next(a for a in log if a["action"] == "changed")
+    assert client.post(f"/api/activity/{changed['id']}/undo", headers=sam).status_code == 200
+    fake.tasks["WEB"] = []
+    asyncio.run(client.app.state.analyzer.round())
+    assert "0 open" in mine(client, sam)[("Website relaunch", "project")]["details"]
+
+
+def test_edits_made_before_adoption_are_kept(setup):
+    client, _ = setup
+    sam = person(client, "sam")
+    person(client, "alex", "admin")
+    brain = client.app.state.analyzer.brain
+    asyncio.run(client.app.state.analyzer.round())
+    e = mine(client, sam)[("Website relaunch", "project")]
+    client.patch(f"/api/entries/{e['id']}", headers=sam, json={"details": "Ours."})
+    brain.db.update("entries", e["id"], {"source_app": "tasks"})
+    brain.db.run("DELETE FROM meta WHERE key = 'adopted_v1'")
+    asyncio.run(client.app.state.analyzer.round())
+    assert mine(client, sam)[("Website relaunch", "project")]["details"] == "Ours."

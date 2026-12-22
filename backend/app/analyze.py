@@ -171,6 +171,7 @@ class Analyzer:
 
     async def sync_tasks(self) -> None:
         """Projects, epics and who works on what, straight from Tasks (no AI needed)."""
+        self.brain.adopt_edited()
         source = self.settings.sources().get("tasks")
         if source is None:
             return

@@ -1,5 +1,9 @@
 """What Brain learns from Tasks: projects, epics and who works on what.
 
+Only projects. Lists (Groceries, Errands, someone's own to-dos) aren't knowledge: their items
+aren't work anyone "works on", so Brain skips them, and a list Brain learned as a project before
+goes on the next pass, unless someone changed that entry by hand.
+
 Read straight from Tasks' API with Brain's Tasks key (no AI: it's exact and cheap), then
 written into the brain of each person who can see the project in Tasks: its owner and the
 people it's shared with. A project shared with everyone goes to shared knowledge, public.
@@ -60,7 +64,7 @@ class TasksReader:
         work: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
         who_of: dict[str, str] = {}
         for p in await self.get("/api/projects"):
-            if p.get("archived_at"):
+            if p.get("archived_at") or is_list(p):
                 continue
             shares = await self.get(f"/api/shares/project/{p['key']}")
             readers = {self.brain_of(shares.get("owner") or p.get("owner"))}
@@ -161,6 +165,13 @@ class TasksReader:
             for k in ("added", "changed", "removed"):
                 totals[k] += result[k]
         return totals
+
+
+def is_list(p: dict) -> bool:
+    """A Tasks list rather than a project; older Tasks (before lists) only had personal ones."""
+    if p.get("kind"):
+        return p["kind"] == "list"
+    return bool(p.get("personal")) or (p.get("key") == "ME" and not p.get("owner"))
 
 
 def dedupe(entries: list[dict]) -> list[dict]:

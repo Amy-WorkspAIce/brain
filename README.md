@@ -59,8 +59,10 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   and who is assigned what. It keeps a project entry, epic entries (*part of* the project) and a
   person entry per assignee (*works on*, with what they're working on). This goes into the brain
   of each person who can see the project in Tasks, or into public shared knowledge for projects
-  shared with everyone. Each pass replaces the last one, so nothing piles up. Entries you made
-  yourself are never changed.
+  shared with everyone. Each pass replaces the last one, so nothing piles up. Lists (Groceries,
+  Errands, your own to-dos) are skipped: their items aren't work, and a list learned as a project
+  before goes on the next pass. Entries you made yourself are never changed, and once you edit an
+  entry from Tasks (its title, kind or details) it's yours: later passes leave it alone.
 - **Learning from work** (with the AI Platform and the apps connected): every 30 minutes Brain
   reads files that changed since last time, through each app's `/api/files/{id}/text`, and
   files what it finds in the brain of the person who changed them.

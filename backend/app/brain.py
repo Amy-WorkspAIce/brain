@@ -535,7 +535,9 @@ class Brain:
         )
         return self.shown(row)
 
-    def update(self, entry_id: str, fields: dict) -> dict:
+    def update(self, entry_id: str, fields: dict, adopt: bool = True) -> dict:
+        """Change an entry. A change to what an app keeps in step (Tasks) adopts the entry:
+        that app's next pass leaves it alone instead of overwriting or removing it."""
         e = self.entry(entry_id, edit=True)
         changes = {}
         if "title" in fields and fields["title"] is not None:
@@ -555,6 +557,9 @@ class Brain:
         if not changes:
             return self.shown(e)
         changes["updated_at"] = now()
+        if adopt and e.get("source_app") and {"title", "kind", "details"} & set(changes):
+            changes["source_app"] = None
+            self.keep_alias(e, entry_id)
         self.db.update("entries", entry_id, changes)
         after = self.db.entry(entry_id)
         what = ", ".join(k for k in changes if k != "updated_at")
@@ -568,6 +573,32 @@ class Brain:
             after=after,
         )
         return self.shown(after)
+
+    def keep_alias(self, e: dict, entry_id: str) -> None:
+        """Point what ``e``'s app calls it (title and kind) at ``entry_id``, so the app's next
+        pass finds the entry after a rename or merge instead of making it again."""
+        self.db.run(
+            "INSERT OR REPLACE INTO source_aliases (owner, app, title, kind, entry_id) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (e["owner"], e["source_app"], e["title"].lower(), e["kind"], entry_id),
+        )
+
+    def adopt_edited(self) -> int:
+        """Once (Brain 0.6): adopt entries an app keeps in step that someone changed by hand
+        before edits adopted them, so the next pass doesn't undo or remove the change."""
+        if self.db.meta("adopted_v1"):
+            return 0
+        rows = self.db.rows(
+            "SELECT DISTINCT e.* FROM entries e JOIN activity a ON a.item_id = e.id "
+            "AND a.item_type = 'entry' AND a.action = 'changed' AND a.undone = 0 "
+            "WHERE e.source_app IS NOT NULL AND a.by NOT IN (e.source_app, "
+            "COALESCE(e.source_label, ''))"
+        )
+        for e in rows:
+            self.keep_alias(e, e["id"])
+            self.db.update("entries", e["id"], {"source_app": None})
+        self.db.set_meta("adopted_v1", "1")
+        return len(rows)
 
     def accept(self, entry_id: str) -> dict:
         e = self.entry(entry_id, edit=True)
@@ -1094,7 +1125,11 @@ class Brain:
             if e is None:
                 continue
             if old["text"] and old["text"] in e["details"]:
-                self.update(entry_id, {"details": tidy(e["details"].replace(old["text"], "", 1))})
+                self.update(
+                    entry_id,
+                    {"details": tidy(e["details"].replace(old["text"], "", 1))},
+                    adopt=False,
+                )
                 e = self.db.entry(entry_id)
             others = self.db.one("SELECT 1 FROM entry_sources WHERE entry_id = ?", (entry_id,))
             made_here = e["source_app"] == app and e["source_id"] == item
@@ -1201,11 +1236,7 @@ class Brain:
         alias = None
         if gone["source_app"]:
             alias = [gone["owner"], gone["source_app"], gone["title"].lower(), gone["kind"]]
-            self.db.run(
-                "INSERT OR REPLACE INTO source_aliases (owner, app, title, kind, entry_id) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (*alias, keep_id),
-            )
+            self.keep_alias(gone, keep_id)
         self.db.run(
             "UPDATE source_aliases SET entry_id = ? WHERE entry_id = ?", (keep_id, merged_id)
         )
