@@ -115,9 +115,10 @@ def test_questions(client):
 
     token = _actor.set(Actor("sam", "member"))
     try:
-        q = brain.ask("What's your sister's name?", "family", why="You mentioned her")
-        brain.ask("Who leads the relaunch?", "work", weight=3)
-        assert brain.ask("What's your sister's name?", "family") is None
+        me = brain.about_ref("me")
+        q = brain.ask("What's your sister's name?", "family", me, why="You mentioned her")
+        brain.ask("Who leads the relaunch?", "work", me, weight=3)
+        assert brain.ask("What's your sister's name?", "family", me) is None
     finally:
         _actor.reset(token)
     got = client.get("/api/questions", headers=sam).json()
@@ -130,7 +131,7 @@ def test_questions(client):
     assert client.get("/api/questions", headers=sam).json()["muted"] == ["family"]
     token = _actor.set(Actor("sam", "member"))
     try:
-        assert brain.ask("Is your sister older?", "family") is None
+        assert brain.ask("Is your sister older?", "family", brain.about_ref("me")) is None
     finally:
         _actor.reset(token)
     other = got["questions"][0]

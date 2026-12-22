@@ -18,7 +18,14 @@ FOUND = {
         {"title": "Sam Lee", "kind": "person", "details": "Leads it"},
     ],
     "links": [{"from": "Sam Lee", "to": "Website relaunch", "type": "leads"}],
-    "questions": [{"text": "Who designs the new site?", "topic": "relaunch", "weight": 2}],
+    "questions": [
+        {
+            "text": "Who designs the new site?",
+            "about": "Website relaunch",
+            "topic": "relaunch",
+            "weight": 2,
+        }
+    ],
 }
 
 

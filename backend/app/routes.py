@@ -265,7 +265,11 @@ async def questions(
     request: Request, status: Literal["open", "answered", "skipped"] = "open"
 ) -> dict:
     b = _brain(request)
-    return {"questions": b.questions(status), "muted": b.muted()}
+    return {
+        "questions": b.questions(status),
+        "muted": b.muted(),
+        "muted_sources": b.muted_sources(),
+    }
 
 
 class Answer(BaseModel):
@@ -274,6 +278,7 @@ class Answer(BaseModel):
 
 class Skip(BaseModel):
     mute: bool = False
+    not_for_me: bool = False
 
 
 @router.post("/questions/{qid}/answer")
@@ -283,7 +288,24 @@ async def answer(request: Request, qid: str, body: Answer) -> dict:
 
 @router.post("/questions/{qid}/skip")
 async def skip(request: Request, qid: str, body: Skip) -> dict:
-    return _run(_brain(request).skip, qid, body.mute)
+    return _run(_brain(request).skip, qid, body.mute, body.not_for_me)
+
+
+@router.post("/questions/{qid}/skip-source")
+async def skip_source(request: Request, qid: str) -> dict:
+    """Skip every open question from the same file or chat, and ask nothing more from it."""
+    return _run(_brain(request).skip_source, qid)
+
+
+class MutedSource(BaseModel):
+    kind: Literal["source", "entry"]
+    ref: str = Field(min_length=1, max_length=200)
+    muted: bool = False
+
+
+@router.put("/sources/muted")
+async def mute_source(request: Request, body: MutedSource) -> list[dict]:
+    return _run(_brain(request).mute_source, body.kind, body.ref, "", body.muted)
 
 
 class Topic(BaseModel):
@@ -339,6 +361,7 @@ class LearnAnswer(BaseModel):
 
 class LearnQuestion(BaseModel):
     text: str = Field(max_length=500)
+    about: str = Field(default="", max_length=200)
     topic: str = Field(default="", max_length=60)
     why: str = Field(default="", max_length=300)
 

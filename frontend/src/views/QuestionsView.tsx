@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
-import { when, type Question } from "../api";
+import { when, type MutedSource, type Question } from "../api";
 import type { Ctx } from "../App";
 import { Icon } from "@amy-workspaice/suite/icons";
+import { appName, openInApp } from "../openInApp";
 
 export function QuestionsView({ ctx }: { ctx: Ctx }) {
   const { api, onError, open, changed, touch } = ctx;
   const [status, setStatus] = useState<"open" | "answered" | "skipped">("open");
   const [questions, setQuestions] = useState<Question[] | null>(null);
   const [muted, setMuted] = useState<string[]>([]);
+  const [mutedSources, setMutedSources] = useState<MutedSource[]>([]);
 
   useEffect(() => {
     api
@@ -15,6 +17,7 @@ export function QuestionsView({ ctx }: { ctx: Ctx }) {
       .then((r) => {
         setQuestions(r.questions);
         setMuted(r.muted);
+        setMutedSources(r.muted_sources);
       })
       .catch(onError);
   }, [api, status, changed, onError]);
@@ -23,8 +26,8 @@ export function QuestionsView({ ctx }: { ctx: Ctx }) {
     <div className="page">
       <h1>Questions</h1>
       <p className="muted">
-        Things Amy noticed she doesn't know. Answer what you like; skip the rest, or tell her to stop asking about a topic. Answers are saved
-        privately to your brain.
+        Gaps only you can fill: who someone is to you, what a project of yours is for. Answer what you like and skip the rest. If a question
+        isn't yours to answer, say so and Brain stops asking about it. Answers are saved privately to your brain.
       </p>
       <div className="tabs">
         {(["open", "answered", "skipped"] as const).map((s) => (
@@ -37,6 +40,30 @@ export function QuestionsView({ ctx }: { ctx: Ctx }) {
       {questions?.map((q) => (
         <QuestionCard key={q.id} q={q} ctx={ctx} onOpen={open} onDone={touch} onError={onError} />
       ))}
+      {mutedSources.length > 0 && (
+        <section>
+          <h2>Brain won't ask about</h2>
+          <div className="chips">
+            {mutedSources.map((m) => (
+              <span key={`${m.kind}:${m.ref}`} className="tag">
+                {m.label || m.ref}
+                <button
+                  className="link small"
+                  aria-label={`Allow questions about ${m.label || m.ref}`}
+                  onClick={() =>
+                    api
+                      .unmuteSource(m.kind, m.ref)
+                      .then(setMutedSources)
+                      .catch(onError)
+                  }
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        </section>
+      )}
       {muted.length > 0 && (
         <section>
           <h2>Topics Amy won't ask about</h2>
@@ -86,6 +113,13 @@ function QuestionCard({
       .catch(onError)
       .finally(() => setBusy(false));
   };
+  const src = q.source;
+  const from = src ? src.label || appName(src.app) : null;
+  const openSource = () =>
+    src &&
+    void openInApp(src.app, src.open ?? "/").then((ok) => {
+      if (!ok) onError(new Error(`Open ${appName(src.app)} from Home to find this file.`));
+    });
   return (
     <div className="card question">
       <p className="q-text">{q.text}</p>
@@ -97,6 +131,18 @@ function QuestionCard({
             <button className="link small" onClick={() => onOpen(q.about!)}>
               see entry
             </button>
+          </>
+        )}
+        {src && (
+          <>
+            {" · from "}
+            {src.open && src.app !== "ai-platform" ? (
+              <button className="link small" onClick={openSource}>
+                {from}
+              </button>
+            ) : (
+              from
+            )}
           </>
         )}
       </p>
@@ -115,6 +161,20 @@ function QuestionCard({
             <button className="secondary" type="button" disabled={busy} onClick={() => act(ctx.api.skip(q.id))}>
               Skip
             </button>
+            <button
+              className="link small"
+              type="button"
+              disabled={busy}
+              title="Skip it, and stop asking about the same thing or from the same place"
+              onClick={() => act(ctx.api.skip(q.id, false, true))}
+            >
+              Not for me
+            </button>
+            {src && (
+              <button className="link small" type="button" disabled={busy} onClick={() => act(ctx.api.skipSource(q.id))}>
+                Skip all from {from}
+              </button>
+            )}
             {q.topic && (
               <button className="link small" type="button" disabled={busy} onClick={() => act(ctx.api.skip(q.id, true))}>
                 Stop asking about {q.topic}
@@ -123,7 +183,10 @@ function QuestionCard({
           </div>
         </form>
       ) : (
-        q.answer && <p className="muted">{q.answer}</p>
+        <>
+          {q.answer && <p className="muted">{q.answer}</p>}
+          {q.reason_text && <p className="faint small">{q.reason_text}</p>}
+        </>
       )}
     </div>
   );

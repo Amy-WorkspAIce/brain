@@ -50,8 +50,16 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
 - **Entries** with details, kind, where they came from, and who added them (you or Amy).
 - **Relationships** with a type (works on, works at, leads, reports to, part of... 20 built
   in, admins add more), notes, and since/until dates.
-- **Questions**: Amy notes what she doesn't know ("Who leads the relaunch?"). Answer, skip, or
-  stop her asking about a topic. Answers are saved to your brain.
+- **Questions** (v0.7, AMY-190): only gaps you alone can fill, whose answer Brain keeps: who
+  someone is to you, what a project of yours is for, a preference, a missing relationship. Every
+  question names the entry it's about. Brain turns down how-to and general-knowledge questions,
+  how-does-it-work questions and a team's open decisions, questions its source already answers,
+  near-duplicates, more than one open question per file or chat and more than 10 open in all;
+  questions nobody answers in 30 days are skipped. Documents written by a bot or an app teach
+  Brain but ask nothing. Each question shows where it came from. **Not for me** skips it and stops
+  questions about the same entry and from the same file; **Skip all from…** clears a file's
+  questions; **Stop asking about** mutes a topic. Questions from before 0.7 were checked once
+  against these rules (undo from Activity).
 - **Activity**: every change by you or Amy, each one undoable.
 - **Settings per person**: *Learn from my work* (on by default) and *Ask before adding* (what
   Amy learns waits for you to keep it).
@@ -98,11 +106,12 @@ All routes need `Authorization: Bearer <key or session>`.
 | POST | `/api/links` | `{from, to, type, details, since, until}`: ids or titles. |
 | PATCH/DELETE | `/api/links/{id}` | Change or remove a relationship. |
 | GET/POST | `/api/link-types` | Relationship types; admins add `{label, reverse}`. |
-| GET | `/api/questions?status=open\|answered\|skipped` | `{questions, muted}`. |
-| POST | `/api/questions/{id}/answer`, `/skip` | `{answer}`; `{mute}`. |
+| GET | `/api/questions?status=open\|answered\|skipped` | `{questions, muted, muted_sources}`; each question has `source` and, if Brain skipped it, `reason_text`. |
+| POST | `/api/questions/{id}/answer`, `/skip`, `/skip-source` | `{answer}`; `{mute, not_for_me}`; skip everything from the same file or chat. |
+| PUT | `/api/sources/muted` | `{kind: source\|entry, ref, muted}`: ask again about an entry or from a file. |
 | PUT | `/api/topics/muted` | `{topic, muted}`. |
 | POST | `/api/recall` | `{query, limit}` → `{entries, total, kinds, question}`: what Amy should know for a message (includes private shared knowledge, marked `background`). |
-| POST | `/api/learn` | `{add, update, forget, links, answered, questions, source}`: what Amy learned in a chat → `{changes}`. Link ends "me"/"you" are the person's You entry; `questions` (up to 3) are `{text, topic, why}`. |
+| POST | `/api/learn` | `{add, update, forget, links, answered, questions, source}`: what Amy learned in a chat → `{changes}`. Link ends "me"/"you" are the person's You entry; `questions` (up to 3) are `{text, about, topic, why}`; `about` names the entry (or "me"). |
 | POST | `/api/import/memories` | `{memories: [{text, category}]}`: the AI Platform's old Memory, moved in. |
 | GET | `/api/activity` | Your changes and Amy's; `POST /api/activity/{id}/undo`. |
 | GET/PUT | `/api/me/settings` | `{auto_analyze, ask_first}`. |

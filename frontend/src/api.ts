@@ -110,7 +110,12 @@ export type Question = {
   status: string;
   answer: string | null;
   created_at: number;
+  source: { app: string; id: string; label?: string; open?: string } | null;
+  reason: string | null;
+  reason_text: string | null;
 };
+
+export type MutedSource = { kind: "source" | "entry"; ref: string; label: string };
 
 export type Activity = {
   id: string;
@@ -202,9 +207,13 @@ export class Api {
     this.send<Link>(`/api/links/${id}`, "PATCH", patch);
   unlink = (id: string) => this.send<void>(`/api/links/${id}`, "DELETE");
   questions = (status: "open" | "answered" | "skipped" = "open") =>
-    this.request<{ questions: Question[]; muted: string[] }>(`/api/questions?status=${status}`);
+    this.request<{ questions: Question[]; muted: string[]; muted_sources: MutedSource[] }>(`/api/questions?status=${status}`);
   answer = (id: string, answer: string) => this.send<{ answered: boolean; entry: string }>(`/api/questions/${id}/answer`, "POST", { answer });
-  skip = (id: string, mute = false) => this.send<{ skipped: boolean; muted: boolean }>(`/api/questions/${id}/skip`, "POST", { mute });
+  skip = (id: string, mute = false, notForMe = false) =>
+    this.send<{ skipped: boolean; muted: boolean }>(`/api/questions/${id}/skip`, "POST", { mute, not_for_me: notForMe });
+  skipSource = (id: string) => this.send<{ skipped: number }>(`/api/questions/${id}/skip-source`, "POST");
+  unmuteSource = (kind: MutedSource["kind"], ref: string) =>
+    this.send<MutedSource[]>("/api/sources/muted", "PUT", { kind, ref, muted: false });
   setMuted = (topic: string, muted: boolean) => this.send<string[]>("/api/topics/muted", "PUT", { topic, muted });
   activity = () => this.request<Activity[]>("/api/activity");
   undo = (id: string) => this.send<{ undone: boolean }>(`/api/activity/${id}/undo`, "POST");

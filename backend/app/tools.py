@@ -8,6 +8,7 @@ import inspect
 
 from amy_common.mcp import McpTool, ToolFailed
 
+from app import asking
 from app.brain import Brain, BrainError, as_amy
 
 INSTRUCTIONS = (
@@ -165,12 +166,7 @@ def tools(brain: Brain, meaning=None) -> list[McpTool]:
         )
 
     def ask_question(args: dict) -> str:
-        about = None
-        if args.get("about"):
-            try:
-                about = brain.resolve(str(args["about"]))["id"]
-            except BrainError:
-                about = None
+        about = brain.about_ref(str(args.get("about") or ""))
         q = brain.ask(
             str(args.get("question") or ""),
             str(args.get("topic") or ""),
@@ -179,7 +175,7 @@ def tools(brain: Brain, meaning=None) -> list[McpTool]:
             float(args.get("importance") or 1),
         )
         if q is None:
-            return "Not added: they muted that topic, or it was already asked."
+            return f"Not added: {asking.REASONS.get(brain.declined or '', 'it was turned down.')}"
         return "Added to their Questions tab in Brain."
 
     return [
@@ -277,8 +273,10 @@ def tools(brain: Brain, meaning=None) -> list[McpTool]:
         McpTool(
             "ask_question",
             "Ask a question later",
-            "Put a question in the person's Questions tab to fill a gap in what you know, instead "
-            "of asking now. Use a short topic ('family', 'project x') so they can mute it.",
+            "Put a question in the person's Questions tab to fill a gap only they can fill, about "
+            "someone or something in their world (name it in about; 'me' for them), whose answer "
+            "Brain keeps. Not for how-to, general knowledge or a team's open decisions. Use a "
+            "short topic ('family', 'project x') so they can mute it.",
             run(ask_question),
             {
                 "question": {"type": "string"},
@@ -290,6 +288,6 @@ def tools(brain: Brain, meaning=None) -> list[McpTool]:
                     "description": "1 (nice to know) to 5 (important)",
                 },
             },
-            ["question"],
+            ["question", "about"],
         ),
     ]

@@ -36,12 +36,20 @@ decisions, facts, preferences and how-tos, and how they relate.
 Answer with JSON only:
 {"entries": [{"title": "...", "kind": "person|project|organization|place|event|decision|fact|preference|howto|topic|thing", "details": "one or two sentences"}],
  "links": [{"from": "<entry title>", "to": "<entry title>", "type": "works_on|works_at|manages|member_of|leads|part_of|depends_on|decided_in|located_in|knows|family_of|related", "details": ""}],
- "questions": [{"text": "a short, friendly question to fill an important gap", "topic": "one or two words", "why": "why it matters", "weight": 1}]}
+ "questions": [{"text": "...", "about": "<entry title, or me>", "topic": "one or two words", "why": "what the answer would add", "weight": 1}]}
 
 Rules: only what the text says or clearly implies; titles are names ("Sam Lee", "Website
-relaunch"), not sentences; at most 15 entries, 15 links and 3 questions; skip trivia, secrets,
-passwords and anything sensitive about health, religion, politics or sexuality; if nothing is
-worth remembering, answer {"entries": [], "links": [], "questions": []}."""
+relaunch"), not sentences; at most 15 entries and 15 links; skip trivia, secrets, passwords and
+anything sensitive about health, religion, politics or sexuality; if nothing is worth
+remembering, answer {"entries": [], "links": [], "questions": []}.
+
+Questions are rare: usually there are none. Ask at most one, and only about a gap in the
+person's own world that only they can fill, whose answer Brain would keep: who someone is to
+them, what one of their projects is for or who is on it, a preference, a missing relationship.
+Name the entry it is about in "about". Never ask what the text itself answers, general
+knowledge, how-to or how something works, definitions, or open questions and decisions that
+belong to a project's team ("Is there a plan to...", "What happens if...", "How does the engine
+...")."""
 
 
 def parse(text: str) -> dict:
@@ -74,6 +82,17 @@ class Analyzer:
             "error": None,
             "running": False,
         }
+
+    def asks(self, updated_by: str | None) -> bool:
+        """Questions come only from files a person wrote themselves: a bot's or an app's
+        documents aren't theirs to answer for (AMY-190)."""
+        name = (updated_by or "").strip()
+        if name.lower() in ("you", "me"):
+            return True
+        owner_name = self.brain.owner_name()
+        return bool(name) and (
+            name in self.people_names() or bool(owner_name and name.lower() == owner_name.lower())
+        )
 
     def owner_for(self, updated_by: str | None) -> str:
         name = (updated_by or "").strip()
@@ -145,25 +164,32 @@ class Analyzer:
         )
         return parse(reply)
 
-    def apply(self, owner: str, found: dict, source: dict) -> int:
+    def apply(
+        self, owner: str, found: dict, source: dict, text: str = "", asks: bool = True
+    ) -> int:
         token = self.act_as(owner)
         try:
             with as_amy():
-                return self._apply(found, source)
+                return self._apply(found, source, text, asks)
         finally:
             _actor.reset(token)
 
-    def _apply(self, found: dict, source: dict) -> int:
+    def _apply(self, found: dict, source: dict, text: str = "", asks: bool = True) -> int:
         if not self.brain.settings().get("auto_analyze", True):
             return 0
         added = self.brain.read_file(found, source)
+        if not asks:
+            return added
         for q in found["questions"][:3]:
             try:
                 self.brain.ask(
                     str(q.get("text") or ""),
                     str(q.get("topic") or ""),
+                    self.brain.about_ref(str(q.get("about") or "")),
                     why=str(q.get("why") or ""),
                     weight=float(q.get("weight") or 1),
+                    source=source,
+                    source_text=text,
                 )
             except (BrainError, ValueError, TypeError):
                 continue
@@ -219,6 +245,9 @@ class Analyzer:
         self.status["running"] = True
         read = added = 0
         try:
+            if not self.brain.db.meta("questions_rechecked"):
+                self.status["retired"] = self.brain.recheck_questions()
+                self.brain.db.set_meta("questions_rechecked", "1")
             await self.sync_tasks()
             self.brain.link_loose()
             self.status["asked"] = self.brain.ask_gaps()
@@ -244,7 +273,10 @@ class Analyzer:
                             "label": item.get("name"),
                             "open": item.get("open"),
                         }
-                        added += self.apply(self.owner_for(item.get("updated_by")), found, source)
+                        by = item.get("updated_by")
+                        added += self.apply(
+                            self.owner_for(by), found, source, text, asks=self.asks(by)
+                        )
                     read += 1
                     self.brain.db.mark_seen(app, item["id"], stamp)
                 except httpx.HTTPError as exc:

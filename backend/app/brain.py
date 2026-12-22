@@ -20,6 +20,7 @@ from contextvars import ContextVar
 
 from amy_common.identity import Actor, current
 
+from app import asking
 from app.db import Database, new_id, now
 
 OWNER = "@owner"
@@ -133,6 +134,7 @@ class Brain:
     def __init__(self, db: Database, owner_name=lambda: None):
         self.db = db
         self.owner_name = owner_name
+        self.declined: str | None = None
 
     def actor(self) -> Actor | None:
         a = current()
@@ -1007,7 +1009,9 @@ class Brain:
                 q = self.ask(
                     str(item.get("text") or ""),
                     str(item.get("topic") or ""),
+                    self.about_ref(str(item.get("about") or "")),
                     why=str(item.get("why") or ""),
+                    source=source,
                 )
             except BrainError:
                 continue
@@ -1505,6 +1509,8 @@ class Brain:
             self._restore_around(before)
         elif a["action"] == "merged":
             self._undo_merge(before)
+        elif a["action"] == "tidied":
+            self._reopen(before)
         elif a["action"] == "unlinked":
             ends = all(self.db.entry(x) for x in (before["from_id"], before["to_id"]))
             if not ends:
@@ -1538,20 +1544,25 @@ class Brain:
         weight: float = 1.0,
         owner: str | None = None,
         subject: dict | None = None,
+        source: dict | None = None,
+        source_text: str = "",
     ) -> dict | None:
-        """Add a question for this person (None if the topic is muted or it was asked)."""
+        """Add a question for this person, if it passes the rules in ``asking`` (AMY-190).
+        None when it doesn't; ``self.declined`` then says why."""
         owner = self.me() if owner is None else owner
         text = (text or "").strip()[:500]
         topic = (topic or "").strip().lower()[:60]
+        self.declined = None
         if not text:
             raise BrainError("Write the question.")
-        if topic and self.db.one(
-            "SELECT 1 FROM muted_topics WHERE owner = ? AND topic = ?", (owner, topic)
-        ):
-            return None
-        if self.db.one(
-            "SELECT 1 FROM questions WHERE owner = ? AND lower(text) = lower(?)", (owner, text)
-        ):
+        src = (
+            {k: source.get(k) for k in ("app", "id", "label", "open") if source.get(k)}
+            if source and source.get("app") and source.get("id")
+            else None
+        )
+        reason = self.vet(owner, text, topic, about, subject, src, source_text)
+        if reason:
+            self.declined = reason
             return None
         row = {
             "id": new_id(),
@@ -1566,16 +1577,121 @@ class Brain:
             "created_at": now(),
             "closed_at": None,
             "subject": json.dumps(subject) if subject else None,
+            "source": json.dumps(src) if src else None,
+            "reason": None,
         }
         self.db.insert("questions", row)
         return row
 
-    def questions(self, status: str = "open") -> list[dict]:
+    def vet(
+        self,
+        owner: str,
+        text: str,
+        topic: str = "",
+        about: str | None = None,
+        subject: dict | None = None,
+        source: dict | None = None,
+        source_text: str = "",
+        skip: str | None = None,
+        budget: bool = True,
+    ) -> str | None:
+        """Why this question shouldn't be asked (a key of ``asking.REASONS``), or None."""
+        if topic and self.db.one(
+            "SELECT 1 FROM muted_topics WHERE owner = ? AND topic = ?", (owner, topic)
+        ):
+            return "muted"
+        if source and self.muted_source(owner, "source", source_key(source)):
+            return "muted"
+        if about:
+            e = self.db.entry(about)
+            if e is None or e["owner"] not in (owner, SHARED):
+                return "gone"
+            if self.muted_source(owner, "entry", about):
+                return "muted"
+            if not e.get("self_of") and e["kind"] not in asking.WORLD_KINDS:
+                return "not_yours"
+            if (
+                e["kind"] == "person"
+                and not e.get("self_of")
+                and self.is_self_ref(e["title"], owner)
+            ):
+                return "not_yours"
+        elif not subject:
+            return "no_about"
+        if asking.general(text):
+            return "general"
+        if source_text and asking.answered_in(text, source_text):
+            return "in_source"
+        for q in self.db.rows(
+            "SELECT id, text, about, topic, status FROM questions WHERE owner = ?", (owner,)
+        ):
+            if q["id"] == skip:
+                continue
+            if asking.similar(q["text"], text):
+                return "duplicate"
+            if q["status"] == "open" and about and q["about"] == about and q["topic"] == topic:
+                return "duplicate"
+        if budget:
+            open_rows = self.db.rows(
+                "SELECT source FROM questions WHERE owner = ? AND status = 'open'", (owner,)
+            )
+            if len(open_rows) >= asking.MAX_OPEN:
+                return "budget"
+            if source:
+                key = source_key(source)
+                same = [r for r in open_rows if r["source"] and source_key(r["source"]) == key]
+                if len(same) >= asking.PER_SOURCE:
+                    return "budget"
+        return None
+
+    def about_ref(self, ref: str) -> str | None:
+        """The id of the entry a question names (a title, an id, or "me"), or None."""
+        ref = (ref or "").strip()
+        if not ref:
+            return None
+        if self.is_self_ref(ref):
+            you = self.self_entry()
+            return you["id"] if you else None
+        try:
+            return self.resolve(ref)["id"]
+        except BrainError:
+            return None
+
+    def muted_source(self, owner: str, kind: str, ref: str) -> bool:
+        return bool(
+            self.db.one(
+                "SELECT 1 FROM muted_sources WHERE owner = ? AND kind = ? AND ref = ?",
+                (owner, kind, ref),
+            )
+        )
+
+    def mute_source(self, kind: str, ref: str, label: str = "", muted: bool = True) -> list[dict]:
+        me = self.me()
+        if muted:
+            self.db.run(
+                "INSERT OR IGNORE INTO muted_sources (owner, kind, ref, label) VALUES (?, ?, ?, ?)",
+                (me, kind, ref, (label or "")[:200]),
+            )
+        else:
+            self.db.run(
+                "DELETE FROM muted_sources WHERE owner = ? AND kind = ? AND ref = ?",
+                (me, kind, ref),
+            )
+        return self.muted_sources()
+
+    def muted_sources(self) -> list[dict]:
         return self.db.rows(
+            "SELECT kind, ref, label FROM muted_sources WHERE owner = ? ORDER BY label",
+            (self.me(),),
+        )
+
+    def questions(self, status: str = "open") -> list[dict]:
+        rows = self.db.rows(
             "SELECT * FROM questions WHERE owner = ? AND status = ? "
             "ORDER BY weight DESC, created_at DESC LIMIT 200",
             (self.me(), status),
         )
+        return [shown(q) for q in rows]
 
     def question(self, qid: str) -> dict:
         q = self.db.one("SELECT * FROM questions WHERE id = ? AND owner = ?", (qid, self.me()))
@@ -1659,7 +1775,12 @@ class Brain:
             for i in (r["from_id"], r["to_id"])
         }
         for e in rows:
-            if e["kind"] == "person" and not e.get("self_of") and e["id"] not in linked:
+            if (
+                e["kind"] == "person"
+                and not e.get("self_of")
+                and e["id"] not in linked
+                and not self.is_self_ref(e["title"], owner)
+            ):
                 out.append({
                     "text": f"How do you know {e['title']}?",
                     "topic": "people",
@@ -1672,6 +1793,7 @@ class Brain:
     def ask_gaps(self, per_brain: int = 3) -> int:
         """Ask a few gap questions in every brain that learns on its own. Muted topics and
         questions already asked (answered or skipped) are left out."""
+        self.expire_questions()
         owners = {r["owner"] for r in self.db.rows("SELECT DISTINCT owner FROM entries")}
         asked = 0
         for owner in owners - {SHARED}:
@@ -1688,15 +1810,115 @@ class Brain:
             asked += n
         return asked
 
-    def skip(self, qid: str, mute: bool = False) -> dict:
+    def skip(self, qid: str, mute: bool = False, not_for_me: bool = False) -> dict:
+        """Skip a question. ``mute`` stops questions on its topic; ``not_for_me`` also stops
+        questions about the same entry and from the same file or chat."""
         q = self.question(qid)
-        self.db.update("questions", qid, {"status": "skipped", "closed_at": now()})
-        if mute and q["topic"]:
+        self.db.update(
+            "questions",
+            qid,
+            {
+                "status": "skipped",
+                "closed_at": now(),
+                "reason": "not_for_me" if not_for_me else None,
+            },
+        )
+        if (mute or (not_for_me and not q["about"] and not q.get("source"))) and q["topic"]:
             self.db.run(
                 "INSERT OR IGNORE INTO muted_topics (owner, topic) VALUES (?, ?)",
                 (self.me(), q["topic"]),
             )
+            mute = True
+        if not_for_me:
+            if q["about"]:
+                e = self.db.entry(q["about"])
+                self.mute_source("entry", q["about"], e["title"] if e else "")
+            src = json.loads(q["source"]) if q.get("source") else None
+            if src:
+                self.mute_source("source", source_key(src), src.get("label") or src["app"])
         return {"skipped": True, "muted": bool(mute and q["topic"])}
+
+    def skip_source(self, qid: str) -> dict:
+        """Skip every open question from the same file or chat as this one, and ask nothing
+        more from it."""
+        q = self.question(qid)
+        if not q.get("source"):
+            raise BrainError("This question didn't come from a file or a chat.")
+        src = json.loads(q["source"])
+        key = source_key(src)
+        n = 0
+        for r in self.db.rows(
+            "SELECT id, source FROM questions WHERE owner = ? AND status = 'open'", (self.me(),)
+        ):
+            if r["source"] and source_key(r["source"]) == key:
+                self.db.update(
+                    "questions", r["id"], {"status": "skipped", "closed_at": now(),
+                                           "reason": "not_for_me"}
+                )  # fmt: skip
+                n += 1
+        self.mute_source("source", key, src.get("label") or src["app"])
+        return {"skipped": n}
+
+    def expire_questions(self, days: int = asking.EXPIRE_DAYS) -> int:
+        """Open questions nobody answered for ``days`` are skipped."""
+        return self.db.run(
+            "UPDATE questions SET status = 'skipped', closed_at = ?, reason = 'expired' "
+            "WHERE status = 'open' AND created_at < ?",
+            (now(), now() - days * 86400),
+        )
+
+    def recheck_questions(self) -> int:
+        """Skip open questions that fail the rules (AMY-190), and keep each brain within its
+        budget, best first. One Activity line per brain; Undo reopens them."""
+        retired = 0
+        owners = {r["owner"] for r in self.db.rows("SELECT DISTINCT owner FROM questions")}
+        for owner in owners:
+            rows = self.db.rows(
+                "SELECT * FROM questions WHERE owner = ? AND status = 'open' "
+                "ORDER BY weight DESC, created_at ASC",
+                (owner,),
+            )
+            keep: list[dict] = []
+            gone: list[str] = []
+            for q in rows:
+                subject = json.loads(q["subject"]) if q.get("subject") else None
+                src = json.loads(q["source"]) if q.get("source") else None
+                reason = self.vet(
+                    owner, q["text"], q["topic"], q["about"], subject, src, skip=q["id"],
+                    budget=False,
+                )  # fmt: skip
+                if reason is None and any(asking.similar(k["text"], q["text"]) for k in keep):
+                    reason = "duplicate"
+                if reason is None and len(keep) >= asking.MAX_OPEN:
+                    reason = "budget"
+                if reason is None:
+                    keep.append(q)
+                    continue
+                self.db.update(
+                    "questions", q["id"], {"status": "skipped", "closed_at": now(),
+                                           "reason": "recheck"}
+                )  # fmt: skip
+                gone.append(q["id"])
+            if gone:
+                self.log(
+                    owner,
+                    "tidied",
+                    "questions",
+                    owner,
+                    f"{len(gone)} question{'s' if len(gone) != 1 else ''} that weren't yours "
+                    "to answer (skipped)",
+                    before={"questions": gone},
+                )
+                retired += len(gone)
+        return retired
+
+    def _reopen(self, before: dict) -> None:
+        for qid in before.get("questions", []):
+            self.db.run(
+                "UPDATE questions SET status = 'open', closed_at = NULL, reason = NULL "
+                "WHERE id = ? AND status = 'skipped' AND reason = 'recheck'",
+                (qid,),
+            )
 
     def muted(self) -> list[str]:
         rows = self.db.rows(
@@ -1729,3 +1951,18 @@ class Brain:
             "proposed": len(self.visible(status="proposed", limit=1000)),
             "questions": len(self.questions()),
         }
+
+
+def source_key(source: dict | str) -> str:
+    """A file or chat a question came from, as one string ("docs:abc123")."""
+    if isinstance(source, str):
+        source = json.loads(source)
+    return f"{source.get('app')}:{source.get('id')}"
+
+
+def shown(q: dict) -> dict:
+    """A question as the API shows it: where it came from, and why Brain skipped it."""
+    out = {k: v for k, v in q.items() if k not in ("source", "subject")}
+    out["source"] = json.loads(q["source"]) if q.get("source") else None
+    out["reason_text"] = asking.REASONS.get(q.get("reason") or "")
+    return out

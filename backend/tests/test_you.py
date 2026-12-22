@@ -89,7 +89,14 @@ def test_chat_can_leave_questions(client):
     changes = learn(
         client,
         "sam",
-        questions=[{"text": "What do you use the server for?", "topic": "server", "why": "setup"}],
+        questions=[
+            {
+                "text": "What do you use the server for?",
+                "about": "me",
+                "topic": "server",
+                "why": "setup",
+            }
+        ],
     )
     assert changes[0]["action"] == "asked"
     qs = client.get("/api/questions", headers=sam).json()["questions"]

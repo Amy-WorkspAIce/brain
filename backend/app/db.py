@@ -95,6 +95,13 @@ CREATE TABLE IF NOT EXISTS muted_topics (
     topic TEXT NOT NULL COLLATE NOCASE,
     PRIMARY KEY (owner, topic)
 );
+CREATE TABLE IF NOT EXISTS muted_sources (
+    owner TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (owner, kind, ref)
+);
 CREATE TABLE IF NOT EXISTS activity (
     id TEXT PRIMARY KEY,
     owner TEXT NOT NULL,
@@ -209,7 +216,12 @@ class Database:
             columns = {r[1] for r in db.execute("PRAGMA table_info(links)")}
             if "source" not in columns:
                 db.execute("ALTER TABLE links ADD COLUMN source TEXT")
-            for table, column in (("entries", "self_of"), ("questions", "subject")):
+            for table, column in (
+                ("entries", "self_of"),
+                ("questions", "subject"),
+                ("questions", "source"),
+                ("questions", "reason"),
+            ):
                 have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
                 if column not in have:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
