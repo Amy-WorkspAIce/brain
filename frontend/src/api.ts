@@ -251,7 +251,7 @@ export class Api {
     this.send<{ forgot: string; links: number; questions: number; mentions: number }>(`/api/entries/${id}/forget-everything`, "POST");
   duplicates = () => this.request<Duplicate[]>("/api/duplicates");
   notDuplicates = (a: string, b: string) => this.send<void>("/api/duplicates/dismiss", "POST", { a, b });
-  relate = (a: string, b: string, type: "part_of" | "related") => this.send<Link>("/api/duplicates/relate", "POST", { a, b, type });
+  relate = (a: string, b: string, type: string) => this.send<Link>("/api/duplicates/relate", "POST", { a, b, type });
   /** Download my brain: fetched with the key, saved as a file. */
   downloadMine = async () => {
     const resp = await fetch("/api/me/export", { headers: { Authorization: `Bearer ${this.key}` } });

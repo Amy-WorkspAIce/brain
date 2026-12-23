@@ -90,6 +90,14 @@ CREATE TABLE IF NOT EXISTS directory_todo (
     contact_id TEXT NOT NULL,
     at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS contact_relations (
+    link_id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    relation_id TEXT NOT NULL,
+    from_contact TEXT NOT NULL,
+    to_contact TEXT NOT NULL,
+    type TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS link_types (
     id TEXT PRIMARY KEY,
     label TEXT NOT NULL,
@@ -227,6 +235,13 @@ LINK_TYPES = [
     ("uses", "uses", "used by"),
     ("about", "about", "subject of"),
     ("source_of", "source of", "comes from"),
+    ("sibling_of", "sibling of", "sibling of"),
+    ("parent_of", "parent of", "child of"),
+    ("partner_of", "partner of", "partner of"),
+    ("works_with", "works with", "works with"),
+    ("assistant_to", "assistant to", "has as assistant"),
+    ("client_of", "client of", "has as client"),
+    ("introduced", "introduced", "was introduced by"),
 ]
 
 
@@ -254,6 +269,11 @@ class Database:
                 ("questions", "source"),
                 ("questions", "reason"),
                 ("questions", "changes"),
+                ("contact_links", "title"),
+                ("directory_todo", "payload"),
+                ("directory_todo", "brain_activity"),
+                ("directory_todo", "status"),
+                ("directory_todo", "result"),
             ):
                 have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
                 if column not in have:

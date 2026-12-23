@@ -45,6 +45,15 @@ SENSITIVE = re.compile(
     re.I,
 )
 DEFAULTS = {"auto_analyze": True, "ask_first": False}
+PEOPLE_LINKS = (
+    "sibling_of",
+    "parent_of",
+    "partner_of",
+    "family_of",
+    "friend_of",
+    "works_with",
+    "manages",
+)
 SELF_WORDS = {"me", "you", "user", "the user", "myself", "i", "the person", "person", "owner"}
 ABOUT_YOU = ("fact", "preference")
 ABOUT_CHAT = re.compile(
@@ -473,7 +482,7 @@ class Brain:
         summary: str,
         before: dict | None = None,
         after: dict | None = None,
-    ) -> None:
+    ) -> str:
         activity_id = new_id()
         kept = _recording.get()
         if kept is not None:
@@ -494,6 +503,7 @@ class Brain:
                 "undone": 0,
             },
         )
+        return activity_id
 
     def find_same(self, owner: str, title: str, kind: str) -> dict | None:
         return self.db.one(
@@ -1090,16 +1100,26 @@ class Brain:
         if e:
             self.not_a_contact(entry_id, owner)
         if after.get("contact_id"):
-            self.db.insert(
-                "directory_todo",
-                {
-                    "id": new_id(),
-                    "owner": owner,
-                    "action": "delete",
-                    "contact_id": after["contact_id"],
-                    "at": now(),
-                },
-            )
+            self.to_directory(owner, "delete", after["contact_id"])
+
+    def to_directory(
+        self,
+        owner: str,
+        action: str,
+        contact_id: str,
+        payload: dict | None = None,
+        brain_activity: str | None = None,
+    ) -> None:
+        """Something Directory must do that its next sync can't work out for itself (remove a
+        contact Brain added, merge two contacts, undo a merge there)."""
+        self.db.insert(
+            "directory_todo",
+            {
+                "id": new_id(), "owner": owner, "action": action, "contact_id": contact_id,
+                "at": now(), "payload": json.dumps(payload or {}),
+                "brain_activity": brain_activity, "status": "pending", "result": None,
+            },
+        )  # fmt: skip
 
     def undo_contacts_of(self, entry_id: str) -> None:
         """An entry taken back takes back the Directory contact Brain added for it."""
@@ -1124,8 +1144,10 @@ class Brain:
         self.db.run("DELETE FROM no_contact WHERE entry_id = ?", (entry_id,))
 
     def no_contact_please(self, entry_id: str) -> None:
-        """This person isn't someone to keep in Directory (a character, a public figure)."""
+        """This person isn't someone to keep in Directory (a character, a public figure): unlink
+        them, and take out the contact if Brain is the one who added it."""
         e = self.entry(entry_id, edit=True)
+        self.undo_contacts_of(entry_id)
         self.db.run("DELETE FROM contact_links WHERE entry_id = ?", (entry_id,))
         self.not_a_contact(entry_id, e["owner"])
 
@@ -1326,6 +1348,7 @@ class Brain:
         aka = f"Also called {gone['title']}."
         if gone["title"].lower() != keep["title"].lower() and aka not in details:
             details = tidy(f"{details}\n\n{aka}")
+        contacts, contact_note = self._merge_contacts(gone, keep)
         moved_self = bool(gone.get("self_of")) and not keep.get("self_of")
         fields = {"details": details[:20000], "updated_at": now()}
         self.db.update(
@@ -1343,12 +1366,12 @@ class Brain:
             "DELETE FROM not_duplicates WHERE a IN (?, ?) AND b IN (?, ?)",
             (merged_id, keep_id, merged_id, keep_id),
         )
-        self.log(
+        activity_id = self.log(
             keep["owner"],
             "merged",
             "entry",
             merged_id,
-            f"Merged “{gone['title']}” into “{keep['title']}”",
+            f"Merged “{gone['title']}” into “{keep['title']}”{contact_note}",
             before={
                 "entry": gone,
                 "keep": keep,
@@ -1357,11 +1380,49 @@ class Brain:
                 "sources": sources,
                 "moved_sources": moved,
                 "alias": alias,
+                "contacts": contacts,
             },
         )
+        op = contacts.get("merge")
+        if op:
+            self.to_directory(
+                keep["owner"], "merge", op["from"], {"into": op["into"]}, brain_activity=activity_id
+            )
         return self.detail(keep_id)
 
-    def _undo_merge(self, before: dict) -> None:
+    def _merge_contacts(self, gone: dict, keep: dict) -> tuple[dict, str]:
+        """The Directory side of merging two people: the kept entry keeps a contact, and when
+        each had its own contact, Directory merges them too (Directory's own merge, so it shows
+        in Directory's Activity; undoing the merge here undoes it there)."""
+        rows = {
+            r["entry_id"]: r
+            for r in self.db.rows(
+                "SELECT * FROM contact_links WHERE entry_id IN (?, ?)", (gone["id"], keep["id"])
+            )
+        }
+        g, k = rows.get(gone["id"]), rows.get(keep["id"])
+        out = {"gone": g, "keep": k}
+        if g is None:
+            return out, ""
+        if k is None:
+            self.db.run(
+                "UPDATE contact_links SET entry_id = ? WHERE entry_id = ?", (keep["id"], gone["id"])
+            )
+            return out, ""
+        if g["contact_id"] == k["contact_id"] or keep["owner"] == SHARED:
+            return out, ""
+        source, into = (k, g) if g["member"] and not k["member"] else (g, k)
+        if source["member"]:
+            return out, ""
+        if into is g:
+            self.db.run(
+                "UPDATE contact_links SET contact_id = ?, name = ?, member = ? WHERE entry_id = ?",
+                (g["contact_id"], g["name"], g["member"], keep["id"]),
+            )
+        out["merge"] = {"from": source["contact_id"], "into": into["contact_id"]}
+        return out, " (and their contacts in Directory)"
+
+    def _undo_merge(self, before: dict, activity_id: str | None = None) -> None:
         keep = before["keep"]
         if self.db.entry(before["entry"]["id"]):
             raise BrainError("It's already back.")
@@ -1380,6 +1441,36 @@ class Brain:
                 (keep["id"], app, item),
             )
         self._restore_around(before)
+        self._unmerge_contacts(before.get("contacts") or {}, keep, activity_id)
+
+    def _unmerge_contacts(self, contacts: dict, keep: dict, activity_id: str | None) -> None:
+        """Put both entries' contact links back, and undo the merge in Directory: drop it if
+        Directory hasn't done it yet, or ask Directory to undo it."""
+        owner = keep["owner"]
+        cols = ("entry_id", "owner", "contact_id", "name", "member", "linked_at", "title")
+        if contacts.get("keep") is None:
+            self.db.run("DELETE FROM contact_links WHERE entry_id = ?", (keep["id"],))
+        for side in ("keep", "gone"):
+            row = contacts.get(side)
+            if row and self.db.entry(row["entry_id"]):
+                self.db.run(
+                    "INSERT OR REPLACE INTO contact_links (entry_id, owner, contact_id, name, "
+                    "member, linked_at, title) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    tuple(row.get(c) for c in cols),
+                )
+        if not activity_id:
+            return
+        op = self.db.one(
+            "SELECT * FROM directory_todo WHERE brain_activity = ? AND action = 'merge'",
+            (activity_id,),
+        )
+        if op is None:
+            return
+        if (op["status"] or "pending") == "pending":
+            self.db.run("DELETE FROM directory_todo WHERE id = ?", (op["id"],))
+        elif op["status"] == "done" and op["result"]:
+            self.to_directory(owner, "undo", op["contact_id"], {"activity": op["result"]})
+            self.db.run("UPDATE directory_todo SET status = 'undone' WHERE id = ?", (op["id"],))
 
     def duplicates(self, limit: int = 50) -> list[dict]:
         """Pairs of entries in one brain that look like the same thing (same kind, and one
@@ -1435,10 +1526,14 @@ class Brain:
         )
 
     def relate(self, a_id: str, b_id: str, type_: str) -> dict:
-        """A possible duplicate that is really two related things: link them instead."""
-        if type_ not in ("part_of", "related"):
-            raise BrainError("Relate them as part_of or related.")
+        """A possible duplicate that is really two related things: link them instead. Two
+        people can also be related as family, partners, friends or colleagues, which their
+        Directory contacts then show too."""
         a, b = self.entry(a_id, edit=True), self.entry(b_id, edit=True)
+        people = a["kind"] == "person" and b["kind"] == "person"
+        allowed = ("part_of", "related") + (PEOPLE_LINKS if people else ())
+        if type_ not in allowed:
+            raise BrainError(f"Relate them as {', '.join(allowed)}.")
         lk = self.link(a["id"], b["id"], type_)
         self.not_duplicate(a["id"], b["id"])
         return lk
@@ -1604,7 +1699,7 @@ class Brain:
             self.db.insert("entries", before["entry"])
             self._restore_around(before)
         elif a["action"] == "merged":
-            self._undo_merge(before)
+            self._undo_merge(before, a["id"])
         elif a["action"] == "tidied":
             self._reopen(before)
         elif a["action"] == "contact_added":

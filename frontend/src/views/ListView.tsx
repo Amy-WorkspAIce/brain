@@ -4,6 +4,18 @@ import type { Ctx } from "../App";
 import { Badges, KindPicker, ScopePicker } from "./common";
 import { NewEntryForm } from "./NewEntryForm";
 
+const PEOPLE = [
+  { value: "sibling", type: "sibling_of", label: "is a sibling of", flip: false },
+  { value: "partner", type: "partner_of", label: "is the partner of", flip: false },
+  { value: "family", type: "family_of", label: "is family of", flip: false },
+  { value: "friend", type: "friend_of", label: "is a friend of", flip: false },
+  { value: "colleague", type: "works_with", label: "works with", flip: false },
+  { value: "a-parent", type: "parent_of", label: "is a parent of", flip: false },
+  { value: "b-parent", type: "parent_of", label: "is a parent of", flip: true },
+  { value: "a-manages", type: "manages", label: "manages", flip: false },
+  { value: "b-manages", type: "manages", label: "manages", flip: true },
+];
+
 export function ListView({ ctx }: { ctx: Ctx }) {
   const { api, onError, open, changed, touch } = ctx;
   const [q, setQ] = useState("");
@@ -19,7 +31,7 @@ export function ListView({ ctx }: { ctx: Ctx }) {
   }, [api, changed, onError]);
 
   const merge = (from: string, into: string) => api.merge(from, into).then(touch).catch(onError);
-  const relate = (a: string, b: string, type: "part_of" | "related") => api.relate(a, b, type).then(touch).catch(onError);
+  const relate = (a: string, b: string, type: string) => api.relate(a, b, type).then(touch).catch(onError);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -92,7 +104,7 @@ export function ListView({ ctx }: { ctx: Ctx }) {
       {dupes.length > 0 && (
         <section className="card proposals">
           <h2>Possible duplicates</h2>
-          <p className="muted small">These look like the same thing. Merge them to keep one, link them if one is part of the other or they're related, or say they're different.</p>
+          <p className="muted small">These look like the same thing. Merge them to keep one, link them if one is part of the other or they're related, or say they're different. For people, merges and relationships reach their contacts in Directory too.</p>
           {dupes.slice(0, 10).map(({ a, b }) => (
             <div key={`${a.id}-${b.id}`} className="proposal">
               <span>
@@ -120,6 +132,8 @@ export function ListView({ ctx }: { ctx: Ctx }) {
                     if (how === "a-in-b") void relate(a.id, b.id, "part_of");
                     if (how === "b-in-a") void relate(b.id, a.id, "part_of");
                     if (how === "related") void relate(a.id, b.id, "related");
+                    const people = PEOPLE.find((p) => p.value === how);
+                    if (people) void (people.flip ? relate(b.id, a.id, people.type) : relate(a.id, b.id, people.type));
                   }}
                 >
                   <option value="">Relate…</option>
@@ -130,6 +144,12 @@ export function ListView({ ctx }: { ctx: Ctx }) {
                     {b.title} is part of {a.title}
                   </option>
                   <option value="related">They're related</option>
+                  {a.kind === "person" && b.kind === "person" &&
+                    PEOPLE.map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.flip ? b.title : a.title} {p.label} {p.flip ? a.title : b.title}
+                      </option>
+                    ))}
                 </select>
                 <button
                   className="link"

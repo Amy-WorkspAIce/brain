@@ -152,17 +152,21 @@ async def add_to_directory(request: Request, entry_id: str) -> dict:
 async def not_a_contact(request: Request, entry_id: str) -> Response:
     """This person isn't one to keep in Directory: unlink, and don't add them again."""
     _run(_brain(request).no_contact_please, entry_id)
+    await _to_directory(request)
     return Response(status_code=204)
 
 
 @router.patch("/entries/{entry_id}")
 async def change_entry(request: Request, entry_id: str, body: EntryPatch) -> dict:
-    return _run(_brain(request).update, entry_id, body.model_dump())
+    e = _run(_brain(request).update, entry_id, body.model_dump())
+    await _to_directory(request)
+    return e
 
 
 @router.delete("/entries/{entry_id}", status_code=204)
 async def forget_entry(request: Request, entry_id: str) -> Response:
     _run(_brain(request).forget, entry_id)
+    await _to_directory(request)
     return Response(status_code=204)
 
 
@@ -172,14 +176,19 @@ class MergeIn(BaseModel):
 
 @router.post("/entries/{entry_id}/merge")
 async def merge_entry(request: Request, entry_id: str, body: MergeIn) -> dict:
-    """Fold this entry into ``into`` (the one kept); undoable from Activity."""
-    return _run(_brain(request).merge, entry_id, body.into)
+    """Fold this entry into ``into`` (the one kept); undoable from Activity. Their contacts
+    in Directory are merged too."""
+    kept = _run(_brain(request).merge, entry_id, body.into)
+    await _to_directory(request)
+    return kept
 
 
 @router.post("/entries/{entry_id}/forget-everything")
 async def forget_everything_about(request: Request, entry_id: str) -> dict:
     """Forget the entry, its links, questions about it and mentions in your other entries."""
-    return _run(_brain(request).forget_about, entry_id)
+    result = _run(_brain(request).forget_about, entry_id)
+    await _to_directory(request)
+    return result
 
 
 @router.get("/duplicates")
@@ -206,8 +215,11 @@ class RelateIn(BaseModel):
 
 @router.post("/duplicates/relate", status_code=201)
 async def relate_duplicates(request: Request, body: RelateIn) -> dict:
-    """Not the same thing, but related: link ``a`` to ``b`` (part_of or related)."""
-    return _run(_brain(request).relate, body.a, body.b, body.type)
+    """Not the same thing, but related: link ``a`` to ``b`` (part_of or related; two people
+    also as family, partners, friends or colleagues, which Directory then shows too)."""
+    lk = _run(_brain(request).relate, body.a, body.b, body.type)
+    await _to_directory(request)
+    return lk
 
 
 @router.get("/search")
@@ -260,7 +272,7 @@ class LinkPatch(BaseModel):
 
 @router.post("/links", status_code=201)
 async def add_link(request: Request, body: NewLink) -> dict:
-    return _run(
+    lk = _run(
         _brain(request).link,
         body.from_,
         body.to,
@@ -270,16 +282,21 @@ async def add_link(request: Request, body: NewLink) -> dict:
         body.until,
         body.visibility,
     )
+    await _to_directory(request)
+    return lk
 
 
 @router.patch("/links/{link_id}")
 async def change_link(request: Request, link_id: str, body: LinkPatch) -> dict:
-    return _run(_brain(request).update_link, link_id, body.model_dump(exclude_unset=True))
+    lk = _run(_brain(request).update_link, link_id, body.model_dump(exclude_unset=True))
+    await _to_directory(request)
+    return lk
 
 
 @router.delete("/links/{link_id}", status_code=204)
 async def remove_link(request: Request, link_id: str) -> Response:
     _run(_brain(request).unlink, link_id)
+    await _to_directory(request)
     return Response(status_code=204)
 
 
@@ -506,7 +523,9 @@ async def activity(request: Request, limit: int = 100) -> list[dict]:
 
 @router.post("/activity/{activity_id}/undo")
 async def undo(request: Request, activity_id: str) -> dict:
-    return _run(_brain(request).undo, activity_id)
+    result = _run(_brain(request).undo, activity_id)
+    await _to_directory(request)
+    return result
 
 
 class PersonSettings(BaseModel):
