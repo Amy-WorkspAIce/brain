@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     tasks_key: str | None = None
     directory_url: str | None = None
     directory_key: str | None = None
+    calendar_url: str | None = None
+    calendar_key: str | None = None
+    games_url: str | None = None
+    games_key: str | None = None
 
     analyze_minutes: float = 30
     analyze_per_round: int = 10
@@ -38,6 +42,15 @@ class Settings(BaseSettings):
         if self.directory_url and self.directory_key:
             return self.directory_url.rstrip("/"), self.directory_key
         return None
+
+    def context_apps(self) -> dict[str, tuple[str, str]]:
+        """Apps that describe a person's world through ``/api/brain/context``: (url, key)."""
+        out = {}
+        for app in ("calendar", "games"):
+            url, key = getattr(self, f"{app}_url"), getattr(self, f"{app}_key")
+            if url and key:
+                out[app] = (url.rstrip("/"), key)
+        return out
 
     def sources(self) -> dict[str, tuple[str, str]]:
         """The apps Brain reads, by id: (url, key)."""

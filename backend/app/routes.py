@@ -127,6 +127,8 @@ async def entry_contact(request: Request, entry_id: str) -> dict:
     try:
         who = e["owner"] if e["owner"] == brain.me() else SHARED
         contact = await reader.contact(link["contact_id"], who)
+        if contact and not contact.get("photo") and contact.get("immich") and who != SHARED:
+            contact["photo"] = await reader.face(link["contact_id"], who) or ""
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"Couldn't reach Directory: {exc}") from exc
     return {"available": True, "contact": contact}

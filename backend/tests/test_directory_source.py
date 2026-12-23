@@ -65,6 +65,10 @@ class FakeDirectory:
             cid = path.split("/")[3]
             book[:] = [c for c in book if c["id"] != cid]
             return httpx.Response(204)
+        if path.endswith("/face"):
+            linked = any(c["id"] == path.split("/")[3] and c.get("immich") for c in book)
+            return httpx.Response(200, content=b"jpg", headers={"content-type": "image/jpeg"}) \
+                if linked else httpx.Response(404, json={})  # fmt: skip
         if path.startswith("/api/contacts/") or path.startswith("/api/directory/"):
             cid = path.split("/")[3]
             pool = self.public if path.startswith("/api/directory/") else book + self.public
@@ -135,6 +139,10 @@ def test_people_link_to_their_contacts_and_details_move_to_directory(setup):
 
     shown = client.get(f"/api/entries/{sam['id']}/contact", headers=alex).json()
     assert shown["contact"]["fields"][0]["value"] == "sam@acme.test"
+    assert "photo" not in shown["contact"]
+    fake.books[""][0]["immich"] = {"type": "person", "id": "p1", "name": "Sam"}
+    shown = client.get(f"/api/entries/{sam['id']}/contact", headers=alex).json()
+    assert shown["contact"]["photo"] == "data:image/jpeg;base64,anBn"
 
 
 def test_each_brain_uses_its_own_address_book(setup):

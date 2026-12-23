@@ -23,6 +23,7 @@ from amy_common.ai import AIClient, AIError
 from amy_common.identity import SERVICE, Actor, _actor
 
 from app.brain import OWNER, Brain, BrainError, as_amy
+from app.context_source import ContextReader
 from app.tasks_source import TasksReader
 
 log = logging.getLogger(__name__)
@@ -220,6 +221,31 @@ class Analyzer:
             result["removed"],
         )
 
+    async def sync_context(self) -> None:
+        """Meetings, games and whatever else apps say about each person's world (AMY-219, 231)."""
+        for app, (url, key) in self.settings.context_apps().items():
+            reader = ContextReader(
+                self.brain, app, url, key, self.http, self.people_names, self.names_of
+            )
+            try:
+                result = await reader.sync()
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                log.warning("Brain couldn't read %s: %s", app, exc)
+                self.status[app] = {"error": str(exc)}
+                continue
+            self.status[app] = result | {"error": None}
+
+    async def names_of(self, usernames: set[str]) -> dict[str, str]:
+        """How Directory names suite members, by username."""
+        if self.directory is None or not usernames:
+            return {}
+        found = await self.directory.call(
+            "GET", "/api/people", None, params={"u": ",".join(sorted(usernames))}
+        )
+        people = (found or {}).get("people") or {}
+        rows = people.values() if isinstance(people, dict) else people
+        return {p["username"]: p["name"] for p in rows if p.get("username") and p.get("name")}
+
     async def sync_directory(self, owners: set[str] | None = None) -> None:
         """Link person entries to their Directory contacts and move contact details there."""
         if self.directory is None:
@@ -262,6 +288,7 @@ class Analyzer:
                 self.status["retired"] = self.brain.recheck_questions()
                 self.brain.db.set_meta("questions_rechecked", "1")
             await self.sync_tasks()
+            await self.sync_context()
             self.brain.link_loose()
             await self.sync_directory()
             self.status["asked"] = self.brain.ask_gaps()

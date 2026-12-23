@@ -78,6 +78,16 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   person entry (by you, Amy or a chat) move to Directory: added to the linked contact, or to a new
   private contact of yours, and taken out of the entry. Brain asks no questions about contact
   details. Each brain only reads and changes its owner's contacts and what's public.
+  A contact with a photo, or linked to a face in Immich, shows it on the entry; Directory fetches
+  the face, so Brain never holds an Immich key.
+- **Learning from Calendar and Games** (no AI needed): each pass asks every connected app that
+  serves `GET /api/brain/context` (with its key and `X-Amy-As: <person>`) what it knows about
+  that person's world. Calendar answers with meetings you have with others in the last two weeks
+  and the next three (who's in them, linked to you as *meets with*); Games with what you play,
+  your favourites and your backlog. Only your own events and ones you're invited to count, never
+  other people's calendars. A new app plugs in by serving the same route (the contract is in
+  `backend/app/context_source.py`); Brain trims what it gets, drops what looks like a secret,
+  and replaces the last pass's entries, leaving ones you edited alone.
 - **People you tell Brain about go to Directory** (v0.9, AMY-206): someone you add, answer a
   question about, correct, or mention in a chat is added to your contacts in Directory (tagged
   Brain) when you don't have them yet. People Brain only read about in a document aren't added

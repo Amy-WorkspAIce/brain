@@ -528,6 +528,7 @@ function ContactCard({ ctx, entryId, name, onOpen }: { ctx: Ctx; entryId: string
         <p className="muted small">Linked to {name} in Directory, but their details can't be read right now.</p>
       ) : (
         <>
+          {contact.photo && <img className="contact-face" src={contact.photo} alt={`${contact.name}'s photo`} />}
           {contact.fields.length === 0 ? (
             <p className="muted small">No details in Directory yet.</p>
           ) : (

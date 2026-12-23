@@ -28,6 +28,7 @@ Brain reads with Directory's key and ``X-Amy-As: <owner>``, so each brain only s
 its owner's contacts and what's public. Without Directory nothing here runs.
 """
 
+import base64
 import json
 import logging
 import re
@@ -42,6 +43,7 @@ from app.db import now
 log = logging.getLogger(__name__)
 
 AS = "X-Amy-As"
+MAX_FACE = 300_000
 KEPT_IN_STEP = {"tasks"}
 FROM_THE_PERSON = {"", "ai-platform", "brain"}
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
@@ -186,6 +188,21 @@ class DirectoryReader:
             if exc.response.status_code in (403, 404):
                 return None
             raise
+
+    async def face(self, contact_id: str, owner: str) -> str | None:
+        """The contact's picture as a data URL: Directory answers from their photo or the Immich
+        face they're linked to, so Brain never holds an Immich key (AMY-225)."""
+        resp = await self.http().get(
+            f"{self.url}/api/contacts/{contact_id}/face", headers=self.headers(owner), timeout=20
+        )
+        media = resp.headers.get("content-type", "").split(";")[0].strip()
+        if (
+            resp.status_code != 200
+            or not media.startswith("image/")
+            or len(resp.content) > MAX_FACE
+        ):
+            return None
+        return f"data:{media};base64," + base64.b64encode(resp.content).decode()
 
     def match(self, entry: dict, contacts: list[dict], self_user: str | None) -> dict | None:
         if entry.get("self_of"):

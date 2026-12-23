@@ -242,6 +242,9 @@ LINK_TYPES = [
     ("assistant_to", "assistant to", "has as assistant"),
     ("client_of", "client of", "has as client"),
     ("introduced", "introduced", "was introduced by"),
+    ("attends", "attends", "attended by"),
+    ("meets_with", "meets with", "meets with"),
+    ("plays", "plays", "played by"),
 ]
 
 

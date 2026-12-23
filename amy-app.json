@@ -40,6 +40,16 @@
       "url_env": "AMY_DIRECTORY_URL",
       "key_env": "AMY_DIRECTORY_KEY",
       "optional": true
+    },
+    "calendar": {
+      "url_env": "AMY_CALENDAR_URL",
+      "key_env": "AMY_CALENDAR_KEY",
+      "optional": true
+    },
+    "games": {
+      "url_env": "AMY_GAMES_URL",
+      "key_env": "AMY_GAMES_KEY",
+      "optional": true
     }
   },
   "provides": {
@@ -68,7 +78,7 @@
     {
       "id": "learning",
       "label": "Learning from work",
-      "description": "Amy reads changed documents, sheets, slides and notes to fill in people's brains (needs the AI Platform)."
+      "description": "Amy reads changed documents, sheets, slides and notes to fill in people's brains (needs the AI Platform), and keeps up with their projects, meetings and games."
     }
   ],
   "available": true,

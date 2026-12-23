@@ -91,7 +91,7 @@ export type Link = {
 export type LinkType = { id: string; label: string; reverse: string; builtin: number };
 export type Source = { app: string; item_id: string; label: string | null; open: string | null; read_at: number; gone: boolean };
 export type ContactField = { kind: string; label: string; value: string };
-export type LinkedContact = { id: string; name: string; member: string | null; fields: ContactField[] };
+export type LinkedContact = { id: string; name: string; member: string | null; photo?: string; fields: ContactField[] };
 export type EntryDetail = Entry & {
   contact: { contact_id: string; name: string; member: string | null } | null;
   links: (Link & { direction: "in" | "out"; other: { id: string; title: string; kind: string } })[];
