@@ -70,6 +70,14 @@ CREATE TABLE IF NOT EXISTS links (
 );
 CREATE INDEX IF NOT EXISTS links_from ON links(from_id);
 CREATE INDEX IF NOT EXISTS links_to ON links(to_id);
+CREATE TABLE IF NOT EXISTS contact_links (
+    entry_id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,
+    contact_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    member TEXT,
+    linked_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS link_types (
     id TEXT PRIMARY KEY,
     label TEXT NOT NULL,

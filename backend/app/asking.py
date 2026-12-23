@@ -47,6 +47,13 @@ GENERAL = [
     )
 ]
 
+CONTACT_DETAIL = re.compile(
+    r"\b(?:e-?mail(?: address)?|phone(?: number)?|mobile(?: number)?|cell(?: number)?|"
+    r"(?:home |work |postal |mailing )?address|birthday|date of birth|when (?:was|is) \S+ born|"
+    r"contact (?:details|info))\b",
+    re.I,
+)
+
 WORD = re.compile(r"[a-z0-9]+")
 STOP = set(
     "what who whom whose when where which why how does did do is are was were the and for with "
@@ -67,7 +74,13 @@ REASONS = {
     "expired": "Nobody answered it for a month.",
     "not_for_me": "You said it wasn't for you.",
     "recheck": "It didn't pass the newer rules for questions.",
+    "directory": "Contact details live in Directory, not in Brain.",
 }
+
+
+def contact_detail(text: str) -> bool:
+    """Asks for an email, a phone number, an address or a birthday: Directory's to keep."""
+    return bool(CONTACT_DETAIL.search(text or ""))
 
 
 def words(text: str) -> set[str]:

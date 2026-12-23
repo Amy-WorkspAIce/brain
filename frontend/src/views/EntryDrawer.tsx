@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { KINDS, when, type EntryDetail, type LinkType } from "../api";
+import { KINDS, when, type EntryDetail, type LinkedContact, type LinkType } from "../api";
 import type { Ctx } from "../App";
 import { Icon } from "@amy-workspaice/suite/icons";
 import { appName, openInApp } from "../openInApp";
@@ -134,6 +134,7 @@ export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClos
               {e.source_label && !e.sources.length && ` · from ${e.source_label}`}
               {!e.mine && ` · ${e.owner_name}'s`}
             </p>
+            {e.contact && <ContactCard ctx={ctx} entryId={e.id} name={e.contact.name} onOpen={(cid) => openSource("directory", `/c/${cid}`)} />}
             {e.source_gone && (
               <div className="notice warn">
                 The {e.sources.length === 1 ? "file" : "files"} this came from {e.sources.length === 1 ? "is" : "are"} gone, so it may be out of date.
@@ -448,5 +449,57 @@ function MergeForm({ ctx, entry, onCancel }: { ctx: Ctx; entry: EntryDetail; onC
         Cancel
       </button>
     </div>
+  );
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  email: "Email",
+  phone: "Phone",
+  org: "Works at",
+  address: "Address",
+  birthday: "Birthday",
+  link: "Link",
+  other: "Other",
+};
+
+/** The person's contact details, read from Directory when the entry opens (Brain keeps no copy). */
+function ContactCard({ ctx, entryId, name, onOpen }: { ctx: Ctx; entryId: string; name: string; onOpen: (id: string) => void }) {
+  const [contact, setContact] = useState<LinkedContact | null | undefined>(undefined);
+  useEffect(() => {
+    ctx.api
+      .entryContact(entryId)
+      .then((r) => setContact(r.contact))
+      .catch(() => setContact(null));
+  }, [ctx.api, entryId]);
+  return (
+    <section className="contact-card">
+      <h3>Contact details</h3>
+      {contact === undefined ? (
+        <p className="muted small">Loading from Directory…</p>
+      ) : contact === null ? (
+        <p className="muted small">Linked to {name} in Directory, but their details can't be read right now.</p>
+      ) : (
+        <>
+          {contact.fields.length === 0 ? (
+            <p className="muted small">No details in Directory yet.</p>
+          ) : (
+            <dl className="contact-fields">
+              {contact.fields.map((f, i) => (
+                <div key={i}>
+                  <dt className="faint small">
+                    {FIELD_LABELS[f.kind] ?? f.kind}
+                    {f.label && f.kind !== "org" ? ` · ${f.label}` : ""}
+                  </dt>
+                  <dd>{f.kind === "org" && f.label ? `${f.label} at ${f.value}` : f.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          <button className="link small" onClick={() => onOpen(contact.id)}>
+            <Icon name="user" /> Open in Directory
+          </button>
+        </>
+      )}
+    </section>
   );
 }

@@ -35,6 +35,11 @@
       "url_env": "AMY_TASKS_URL",
       "key_env": "AMY_TASKS_KEY",
       "optional": true
+    },
+    "directory": {
+      "url_env": "AMY_DIRECTORY_URL",
+      "key_env": "AMY_DIRECTORY_KEY",
+      "optional": true
     }
   },
   "provides": {

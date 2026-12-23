@@ -25,11 +25,19 @@ class Settings(BaseSettings):
     slides_key: str | None = None
     tasks_url: str | None = None
     tasks_key: str | None = None
+    directory_url: str | None = None
+    directory_key: str | None = None
 
     analyze_minutes: float = 30
     analyze_per_round: int = 10
 
     static_dir: Path = Path("/app/static")
+
+    def directory(self) -> tuple[str, str] | None:
+        """Directory, where contact details live (AMY-195), if it's connected."""
+        if self.directory_url and self.directory_key:
+            return self.directory_url.rstrip("/"), self.directory_key
+        return None
 
     def sources(self) -> dict[str, tuple[str, str]]:
         """The apps Brain reads, by id: (url, key)."""

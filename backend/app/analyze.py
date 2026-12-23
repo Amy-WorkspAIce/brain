@@ -68,8 +68,11 @@ def parse(text: str) -> dict:
 
 
 class Analyzer:
-    def __init__(self, brain: Brain, settings, ai: AIClient, http, people_names, meaning=None):
+    def __init__(
+        self, brain: Brain, settings, ai: AIClient, http, people_names, meaning=None, directory=None
+    ):
         self.brain = brain
+        self.directory = directory
         self.meaning = meaning
         self.settings = settings
         self.ai = ai
@@ -217,6 +220,16 @@ class Analyzer:
             result["removed"],
         )
 
+    async def sync_directory(self, owners: set[str] | None = None) -> None:
+        """Link person entries to their Directory contacts and move contact details there."""
+        if self.directory is None:
+            return
+        try:
+            self.status["directory"] = await self.directory.sync(owners) | {"error": None}
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.warning("Brain couldn't sync with Directory: %s", exc)
+            self.status["directory"] = {"error": str(exc)}
+
     async def check_gone(self) -> int:
         """Ask each app about files that fed entries; flag the ones that are gone (404)."""
         flagged = 0
@@ -250,6 +263,7 @@ class Analyzer:
                 self.brain.db.set_meta("questions_rechecked", "1")
             await self.sync_tasks()
             self.brain.link_loose()
+            await self.sync_directory()
             self.status["asked"] = self.brain.ask_gaps()
             await self.check_gone()
             if self.meaning is not None:

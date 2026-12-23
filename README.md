@@ -71,6 +71,13 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   Errands, your own to-dos) are skipped: their items aren't work, and a list learned as a project
   before goes on the next pass. Entries you made yourself are never changed, and once you edit an
   entry from Tasks (its title, kind or details) it's yours: later passes leave it alone.
+- **Contact details live in Directory** (when Directory is installed): each person entry is linked
+  to the matching contact (same name, or an email it mentions) in your own contacts or the public
+  Directory, and your You entry to your own card. The entry shows their email, phone, address and
+  birthday read from Directory when you open it, with Open in Directory. Details written into a
+  person entry (by you, Amy or a chat) move to Directory: added to the linked contact, or to a new
+  private contact of yours, and taken out of the entry. Brain asks no questions about contact
+  details. Each brain only reads and changes its owner's contacts and what's public.
 - **Learning from work** (with the AI Platform and the apps connected): every 30 minutes Brain
   reads files that changed since last time, through each app's `/api/files/{id}/text`, and
   files what it finds in the brain of the person who changed them.

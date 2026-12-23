@@ -3,11 +3,12 @@
 import json
 from typing import Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app import __version__
-from app.brain import Brain, BrainError, as_amy
+from app.brain import SHARED, Brain, BrainError, as_amy
 from app.security import require_api_key
 
 public = APIRouter()
@@ -103,6 +104,23 @@ async def add_entry(request: Request, body: NewEntry) -> dict:
 @router.get("/entries/{entry_id}")
 async def get_entry(request: Request, entry_id: str) -> dict:
     return _run(_brain(request).detail, entry_id)
+
+
+@router.get("/entries/{entry_id}/contact")
+async def entry_contact(request: Request, entry_id: str) -> dict:
+    """The Directory contact a person entry is linked to, read now (Brain keeps no copy)."""
+    brain = _brain(request)
+    e = _run(brain.entry, entry_id)
+    link = brain.db.one("SELECT * FROM contact_links WHERE entry_id = ?", (entry_id,))
+    reader = request.app.state.directory
+    if link is None or reader is None:
+        return {"available": reader is not None, "contact": None}
+    try:
+        who = e["owner"] if e["owner"] == brain.me() else SHARED
+        contact = await reader.contact(link["contact_id"], who)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Couldn't reach Directory: {exc}") from exc
+    return {"available": True, "contact": contact}
 
 
 @router.patch("/entries/{entry_id}")
@@ -382,6 +400,8 @@ async def learn(request: Request, body: LearnIn) -> dict:
     found = body.model_dump(by_alias=True)
     with as_amy():
         changes = _brain(request).learn(found, found["source"])
+    if any(c["action"] in ("remembered", "updated", "proposed") for c in changes):
+        await request.app.state.analyzer.sync_directory({_brain(request).me()})
     return {"changes": changes}
 
 

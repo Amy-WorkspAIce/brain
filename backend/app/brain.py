@@ -132,6 +132,7 @@ def clean_learned(title: str, kind: str | None, details: str) -> tuple[str, str,
 
 class Brain:
     def __init__(self, db: Database, owner_name=lambda: None):
+        self.directory_on = False
         self.db = db
         self.owner_name = owner_name
         self.declined: str | None = None
@@ -441,7 +442,11 @@ class Brain:
                 }
             )
         sources = [s | {"gone": bool(s["gone"])} for s in self.sources_of(entry_id)]
+        contact = self.db.one(
+            "SELECT contact_id, name, member FROM contact_links WHERE entry_id = ?", (entry_id,)
+        )
         return self.shown(e) | {
+            "contact": contact,
             "links": links,
             "sources": sources,
             "source_gone": bool(sources) and all(s["gone"] for s in sources),
@@ -1620,6 +1625,8 @@ class Brain:
             return "no_about"
         if asking.general(text):
             return "general"
+        if self.directory_on and asking.contact_detail(text):
+            return "directory"
         if source_text and asking.answered_in(text, source_text):
             return "in_source"
         for q in self.db.rows(

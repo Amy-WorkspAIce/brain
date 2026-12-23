@@ -1,6 +1,6 @@
 import { hubOrigin } from "@amy-workspaice/suite/theme";
 
-const APP_NAMES: Record<string, string> = { docs: "Docs", sheets: "Sheets", slides: "Slides", tasks: "Tasks" };
+const APP_NAMES: Record<string, string> = { docs: "Docs", sheets: "Sheets", slides: "Slides", tasks: "Tasks", directory: "Directory" };
 
 export const appName = (app: string) => APP_NAMES[app] ?? app;
 

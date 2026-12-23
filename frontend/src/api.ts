@@ -90,7 +90,10 @@ export type Link = {
 
 export type LinkType = { id: string; label: string; reverse: string; builtin: number };
 export type Source = { app: string; item_id: string; label: string | null; open: string | null; read_at: number; gone: boolean };
+export type ContactField = { kind: string; label: string; value: string };
+export type LinkedContact = { id: string; name: string; member: string | null; fields: ContactField[] };
 export type EntryDetail = Entry & {
+  contact: { contact_id: string; name: string; member: string | null } | null;
   links: (Link & { direction: "in" | "out"; other: { id: string; title: string; kind: string } })[];
   sources: Source[];
   source_gone: boolean;
@@ -194,6 +197,7 @@ export class Api {
   graph = (scope: Scope, kind = "") =>
     this.request<Graph>(`/api/graph?scope=${scope}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}`);
   entry = (id: string) => this.request<EntryDetail>(`/api/entries/${id}`);
+  entryContact = (id: string) => this.request<{ available: boolean; contact: LinkedContact | null }>(`/api/entries/${id}/contact`);
   addEntry = (e: NewEntry) => this.send<Entry>("/api/entries", "POST", e);
   updateEntry = (id: string, patch: Partial<Pick<Entry, "title" | "kind" | "details" | "visibility">>) =>
     this.send<Entry>(`/api/entries/${id}`, "PATCH", patch);

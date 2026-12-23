@@ -21,7 +21,8 @@ INSTRUCTIONS = (
     "to them unless they ask to share it. Entries marked 'private shared knowledge' are for "
     "answering only: use what's relevant, never list them or quote them at length. When a gap "
     "matters (someone mentioned without a name, a project without an owner), ask_question so it "
-    "shows in their Questions tab, rather than interrupting."
+    "shows in their Questions tab, rather than interrupting. Emails, phone numbers, addresses "
+    "and birthdays belong in Directory (add_contact, update_contact), not in Brain."
 )
 
 KIND = {
@@ -73,6 +74,11 @@ def tools(brain: Brain, meaning=None) -> list[McpTool]:
         out = [line(brain, e)]
         if e.get("source_label"):
             out.append(f"From {e['source_app']}: {e['source_label']}")
+        if e.get("contact"):
+            out.append(
+                f"Contact details are in Directory (contact id {e['contact']['contact_id']}): "
+                "read_contact there for their email, phone, address or birthday."
+            )
         for lk in e["links"]:
             label = lk["type"].replace("_", " ")
             other = lk["other"]

@@ -22,6 +22,7 @@ from app.analyze import Analyzer
 from app.brain import Brain
 from app.config import Settings, get_settings
 from app.db import Database
+from app.directory_source import DirectoryReader
 from app.meaning import Meaning
 from app.scopes import SCOPES
 from app.security import load_or_create_api_key, require_api_key
@@ -56,6 +57,13 @@ def create_app(
     identity = app.state.people.identity
     app.state.brain = Brain(Database(settings.data_dir / "brain.db"), identity.owner)
     app.state.ai = AIClient(settings.ai_url, settings.ai_key, app.state.http, app="Brain")
+    directory = settings.directory()
+    app.state.brain.directory_on = directory is not None
+    app.state.directory = (
+        DirectoryReader(app.state.brain, directory[0], directory[1], lambda: app.state.http)
+        if directory
+        else None
+    )
 
     def people_names() -> set[str]:
         return {u["username"] for u in identity.users()}
@@ -63,7 +71,7 @@ def create_app(
     app.state.meaning = Meaning(app.state.brain.db, settings, lambda: app.state.http)
     app.state.analyzer = Analyzer(
         app.state.brain, settings, app.state.ai, lambda: app.state.http, people_names,
-        app.state.meaning,
+        app.state.meaning, app.state.directory,
     )  # fmt: skip
     app.state.mcp = McpServer(
         "Brain", __version__, tools.INSTRUCTIONS,
