@@ -75,6 +75,7 @@ REASONS = {
     "not_for_me": "You said it wasn't for you.",
     "recheck": "It didn't pass the newer rules for questions.",
     "directory": "Contact details live in Directory, not in Brain.",
+    "dont_know": "You said you didn't know.",
 }
 
 

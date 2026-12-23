@@ -78,6 +78,20 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   person entry (by you, Amy or a chat) move to Directory: added to the linked contact, or to a new
   private contact of yours, and taken out of the entry. Brain asks no questions about contact
   details. Each brain only reads and changes its owner's contacts and what's public.
+- **People you tell Brain about go to Directory** (v0.9, AMY-206): someone you add, answer a
+  question about, correct, or mention in a chat is added to your contacts in Directory (tagged
+  Brain) when you don't have them yet. People Brain only read about in a document aren't added
+  unless you press **Add to Directory** on their entry; **Not a contact** unlinks someone and stops
+  it. Undo in Activity takes the contact out again, and a contact you delete in Directory isn't
+  added back.
+- **Talk it through with Amy** (v0.9, AMY-203/204/205): answer a question in your own words and
+  Amy asks back when it's unclear ("what do you want to know?" gets a follow-up, not an entry),
+  lets it go when you say you don't know, and otherwise shows what she'll save before she saves
+  it; say "not quite" to change it. **Something wrong? Tell Amy** on any entry you can change does
+  the same for corrections. Every change goes through the same checks as what Amy learns and is
+  in Activity with Undo. **Answer again** on an answered question takes the old answer back
+  (undoing what it changed, unless it changed since) and starts over; a skipped question can be
+  asked again. Without the AI Platform an answer is saved as written.
 - **Learning from work** (with the AI Platform and the apps connected): every 30 minutes Brain
   reads files that changed since last time, through each app's `/api/files/{id}/text`, and
   files what it finds in the brain of the person who changed them.
@@ -115,6 +129,10 @@ All routes need `Authorization: Bearer <key or session>`.
 | GET/POST | `/api/link-types` | Relationship types; admins add `{label, reverse}`. |
 | GET | `/api/questions?status=open\|answered\|skipped` | `{questions, muted, muted_sources}`; each question has `source` and, if Brain skipped it, `reason_text`. |
 | POST | `/api/questions/{id}/answer`, `/skip`, `/skip-source` | `{answer}`; `{mute, not_for_me}`; skip everything from the same file or chat. |
+| POST | `/api/questions/{id}/again` | Take the answer back (or un-skip) and start a talk; returns the talk with `undone` and `kept`. |
+| GET, POST | `/api/talks?kind=question\|entry&ref=…`, `/api/talks` | The open talk about a question or entry; `{kind, ref, text}` says something to Amy → `{messages, proposal: {lines}, status}`. |
+| POST | `/api/talks/{id}/save`, `/drop` | Save what Amy proposed (→ `changes`), or stop without saving. |
+| POST, DELETE | `/api/entries/{id}/contact` | Add this person to Directory (or link the matching contact); not a contact: unlink and don't add again. |
 | PUT | `/api/sources/muted` | `{kind: source\|entry, ref, muted}`: ask again about an entry or from a file. |
 | PUT | `/api/topics/muted` | `{topic, muted}`. |
 | POST | `/api/recall` | `{query, limit}` → `{entries, total, kinds, question}`: what Amy should know for a message (includes private shared knowledge, marked `background`). |

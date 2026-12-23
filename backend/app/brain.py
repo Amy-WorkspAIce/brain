@@ -82,6 +82,18 @@ def tidy(text: str) -> str:
 
 
 _for_amy: ContextVar[bool] = ContextVar("brain_for_amy", default=False)
+_recording: ContextVar[list | None] = ContextVar("brain_recording", default=None)
+
+
+@contextmanager
+def recording():
+    """Collect the ids of the changes made inside, so they can be undone together later."""
+    ids: list[str] = []
+    token = _recording.set(ids)
+    try:
+        yield ids
+    finally:
+        _recording.reset(token)
 
 
 class BrainError(ValueError):
@@ -462,10 +474,14 @@ class Brain:
         before: dict | None = None,
         after: dict | None = None,
     ) -> None:
+        activity_id = new_id()
+        kept = _recording.get()
+        if kept is not None:
+            kept.append(activity_id)
         self.db.insert(
             "activity",
             {
-                "id": new_id(),
+                "id": activity_id,
                 "owner": owner,
                 "at": now(),
                 "by": self.by(),
@@ -972,14 +988,15 @@ class Brain:
             except BrainError:
                 continue
         for item in found.get("update") or []:
-            details = str(item.get("details") or "").strip()
-            if not details or SENSITIVE.search(details) or ABOUT_CHAT.search(details):
+            fields = self.checked_update(item)
+            if not fields:
                 continue
             try:
-                e = self.update(str(item.get("id") or ""), {"details": details})
+                e = self.update(str(item.get("id") or ""), fields)
             except BrainError:
                 continue
-            changes.append({"action": "updated", "text": f"{e['title']}: {details}", "id": e["id"]})
+            said = fields.get("details") or ", ".join(f"{k} {v}" for k, v in fields.items())
+            changes.append({"action": "updated", "text": f"{e['title']}: {said}", "id": e["id"]})
         for item in found.get("add") or []:
             clean = clean_learned(item.get("title"), item.get("kind"), item.get("details"))
             if clean is None:
@@ -1039,6 +1056,78 @@ class Brain:
                 {"action": "linked", "text": f"{a['title']} {label} {b['title']}", "id": lk["id"]}
             )
         return [c | {"text": c["text"][:300]} for c in changes]
+
+    def checked_update(self, item: dict) -> dict:
+        """A change Amy wants to make to an entry, checked like anything she learns: new
+        details, and a new title or kind when the old one was wrong."""
+        fields: dict = {}
+        details = str(item.get("details") or "").strip()
+        if details:
+            if SENSITIVE.search(details) or ABOUT_CHAT.search(details):
+                return {}
+            fields["details"] = details
+        if item.get("title") or item.get("kind"):
+            e = self.db.entry(str(item.get("id") or ""))
+            if e is None:
+                return {}
+            clean = clean_learned(
+                item.get("title") or e["title"], item.get("kind") or e["kind"], "x"
+            )
+            if clean is None:
+                return {}
+            if clean[0] != e["title"]:
+                fields["title"] = clean[0]
+            if item.get("kind") and clean[1] != e["kind"]:
+                fields["kind"] = clean[1]
+        return fields
+
+    def undo_contact(self, entry_id: str, after: dict) -> None:
+        """Undo Brain adding someone to Directory: the link goes now, the contact goes on
+        Directory's next sync, and Brain won't add them again unless asked."""
+        e = self.db.entry(entry_id)
+        owner = e["owner"] if e else after.get("owner", "")
+        self.db.run("DELETE FROM contact_links WHERE entry_id = ?", (entry_id,))
+        if e:
+            self.not_a_contact(entry_id, owner)
+        if after.get("contact_id"):
+            self.db.insert(
+                "directory_todo",
+                {
+                    "id": new_id(),
+                    "owner": owner,
+                    "action": "delete",
+                    "contact_id": after["contact_id"],
+                    "at": now(),
+                },
+            )
+
+    def undo_contacts_of(self, entry_id: str) -> None:
+        """An entry taken back takes back the Directory contact Brain added for it."""
+        for c in self.db.rows(
+            "SELECT * FROM activity WHERE item_id = ? AND action = 'contact_added' AND undone = 0",
+            (entry_id,),
+        ):
+            self.undo_contact(entry_id, json.loads(c["after"] or "{}"))
+            self.db.update("activity", c["id"], {"undone": 1})
+
+    def not_a_contact(self, entry_id: str, owner: str) -> None:
+        self.db.run(
+            "INSERT OR IGNORE INTO no_contact (entry_id, owner, at) VALUES (?, ?, ?)",
+            (entry_id, owner, now()),
+        )
+
+    def contact_wanted(self, entry_id: str) -> None:
+        """Someone asked for this person to be in Directory after all."""
+        e = self.entry(entry_id, edit=True)
+        if e["kind"] != "person":
+            raise BrainError("Only people go in Directory.")
+        self.db.run("DELETE FROM no_contact WHERE entry_id = ?", (entry_id,))
+
+    def no_contact_please(self, entry_id: str) -> None:
+        """This person isn't someone to keep in Directory (a character, a public figure)."""
+        e = self.entry(entry_id, edit=True)
+        self.db.run("DELETE FROM contact_links WHERE entry_id = ?", (entry_id,))
+        self.not_a_contact(entry_id, e["owner"])
 
     def _restore_around(self, before: dict) -> None:
         """Bring back an entry's links, sources, questions and others' details, after the
@@ -1501,6 +1590,8 @@ class Brain:
         before = json.loads(a["before"]) if a["before"] else None
         table = "entries" if a["item_type"] == "entry" else "links"
         if a["action"] in ("added", "proposed", "linked"):
+            if a["item_type"] == "entry":
+                self.undo_contacts_of(a["item_id"])
             self.db.delete(table, a["item_id"])
         elif a["action"] in ("changed", "accepted"):
             current_row = self.db.one(f"SELECT * FROM {table} WHERE id = ?", (a["item_id"],))  # noqa: S608
@@ -1516,6 +1607,8 @@ class Brain:
             self._undo_merge(before)
         elif a["action"] == "tidied":
             self._reopen(before)
+        elif a["action"] == "contact_added":
+            self.undo_contact(a["item_id"], json.loads(a["after"] or "{}"))
         elif a["action"] == "unlinked":
             ends = all(self.db.entry(x) for x in (before["from_id"], before["to_id"]))
             if not ends:
@@ -1707,6 +1800,50 @@ class Brain:
         return q
 
     def answer(self, qid: str, answer: str) -> dict:
+        with recording() as ids:
+            result = self._answer(qid, answer)
+        self.db.update("questions", qid, {"changes": json.dumps(ids)})
+        return result
+
+    def closed_by_talk(self, qid: str, answer: str, ids: list[str]) -> None:
+        """A question settled in a talk with Amy: the changes the talk made are its answer."""
+        self.db.update(
+            "questions",
+            qid,
+            {
+                "status": "answered",
+                "answer": answer[:5000],
+                "closed_at": now(),
+                "changes": json.dumps(ids),
+            },
+        )
+
+    def redo(self, qid: str) -> dict:
+        """Take an answer back (AMY-204): undo what it changed, where nothing has changed it
+        since, and ask the question again. What can't be undone stays, and is listed. A skipped
+        question can be asked again the same way."""
+        q = self.question(qid)
+        if q["status"] not in ("answered", "skipped"):
+            raise BrainError("This question is still open.")
+        kept: list[str] = []
+        undone = 0
+        for activity_id in reversed(json.loads(q.get("changes") or "[]")):
+            a = self.db.one("SELECT summary, undone FROM activity WHERE id = ?", (activity_id,))
+            if a is None or a["undone"]:
+                continue
+            try:
+                self.undo(activity_id)
+                undone += 1
+            except BrainError:
+                kept.append(a["summary"])
+        self.db.update(
+            "questions",
+            qid,
+            {"status": "open", "closed_at": None, "changes": None, "reason": None},
+        )
+        return {"reopened": True, "undone": undone, "kept": kept, "answer": q.get("answer")}
+
+    def _answer(self, qid: str, answer: str) -> dict:
         q = self.question(qid)
         answer = (answer or "").strip()[:5000]
         if not answer:

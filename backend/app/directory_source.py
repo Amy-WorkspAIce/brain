@@ -10,6 +10,12 @@ move to Directory: they're added to the linked contact (or to a new private cont
 owner's address book when there's none) and taken out of the entry. Entries an app keeps in
 step (Tasks) are left alone, and so is shared knowledge, which belongs to no one's address book.
 
+People a person tells Brain about themselves (added by hand, an answered question, a talk with
+Amy, or a chat) are added to their contacts in Directory when Directory has no one by that name
+(AMY-206): saying "Lauren is my sister" puts Lauren in Directory. People Brain only read about
+in a document aren't added (they're often characters or public figures), unless the person asks
+from the entry. Undo takes the contact out again, and "Not a contact" stops it for good.
+
 Brain reads with Directory's key and ``X-Amy-As: <owner>``, so each brain only sees and changes
 its owner's contacts and what's public. Without Directory nothing here runs.
 """
@@ -28,6 +34,7 @@ log = logging.getLogger(__name__)
 
 AS = "X-Amy-As"
 KEPT_IN_STEP = {"tasks"}
+FROM_THE_PERSON = {"", "ai-platform", "brain"}
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PHONE = re.compile(r"(?<![\w-])\+?\d[\d ().-]{6,}\d(?![\w-])")
 BIRTHDAY = re.compile(
@@ -109,7 +116,7 @@ class DirectoryReader:
             method, f"{self.url}{path}", headers=self.headers(owner), timeout=20, **kw
         )
         resp.raise_for_status()
-        return resp.json()
+        return None if resp.status_code == 204 else resp.json()
 
     async def contacts(self, owner: str) -> list[dict]:
         if owner == SHARED:
@@ -149,9 +156,74 @@ class DirectoryReader:
                 best = c
         return best
 
+    def wanted(self, e: dict) -> bool:
+        """Whether Brain should add this person to the owner's contacts on its own."""
+        if e["owner"] == SHARED or e.get("self_of") or e["status"] != "active":
+            return False
+        if (e.get("source_app") or "") not in FROM_THE_PERSON:
+            return False
+        return not self.brain.db.one("SELECT 1 FROM no_contact WHERE entry_id = ?", (e["id"],))
+
+    def was_linked(self, e: dict) -> bool:
+        """Linked before but no longer found: the contact was deleted in Directory, so Brain
+        doesn't add them back."""
+        return bool(self.brain.db.one("SELECT 1 FROM contact_links WHERE entry_id = ?", (e["id"],)))
+
+    async def add(self, owner: str, e: dict) -> dict | None:
+        """Add a person entry to its owner's contacts, and say so in Activity (with Undo)."""
+        try:
+            c = await self.call(
+                "POST", "/api/contacts", owner, json={"name": e["title"], "tags": ["Brain"]}
+            )
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("Brain couldn't add %s to Directory: %s", e["title"], exc)
+            return None
+        self.set_link(e, c)
+        self.brain.log(
+            e["owner"],
+            "contact_added",
+            "entry",
+            e["id"],
+            f"Added {e['title']} to your contacts in Directory",
+            after={"contact_id": c["id"], "owner": e["owner"]},
+        )
+        return c
+
+    async def add_one(self, entry_id: str) -> dict:
+        """Someone asked from the entry: link the matching contact, or add one."""
+        e = self.brain.db.entry(entry_id)
+        if e is None or e["kind"] != "person":
+            raise ValueError("Only people go in Directory.")
+        contacts = await self.contacts(e["owner"])
+        self_user = (self.brain.owner_name() if e["owner"] == OWNER else e["owner"]) or None
+        c = self.match(e, contacts, self_user)
+        if c is not None:
+            self.set_link(e, c)
+            return c
+        c = await self.add(e["owner"], e)
+        if c is None:
+            raise httpx.HTTPError("Directory didn't take the new contact.")
+        return c
+
+    async def tidy(self) -> int:
+        """Contacts Brain added and the person undid: remove them from Directory now."""
+        done = 0
+        for t in self.brain.db.rows("SELECT * FROM directory_todo"):
+            try:
+                await self.call("DELETE", f"/api/contacts/{t['contact_id']}", t["owner"])
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in (403, 404):
+                    continue
+            except (httpx.HTTPError, ValueError):
+                continue
+            self.brain.db.run("DELETE FROM directory_todo WHERE id = ?", (t["id"],))
+            done += 1
+        return done
+
     async def sync(self, owners: set[str] | None = None) -> dict:
         """Link every person entry to its contact and move contact details to Directory."""
-        totals = {"linked": 0, "unlinked": 0, "moved": 0, "brains": 0}
+        totals = {"linked": 0, "unlinked": 0, "moved": 0, "added": 0, "brains": 0}
+        totals["removed"] = await self.tidy()
         rows = self.brain.db.rows(
             "SELECT * FROM entries WHERE kind = 'person' AND status = 'active'"
         )
@@ -172,6 +244,12 @@ class DirectoryReader:
                 if owner != SHARED and e.get("source_app") not in KEPT_IN_STEP:
                     moved, c = await self.move(owner, e, c)
                     totals["moved"] += moved
+                if c is None and self.was_linked(e):
+                    self.brain.not_a_contact(e["id"], e["owner"])
+                elif c is None and self.wanted(e):
+                    c = await self.add(owner, e)
+                    totals["added"] += c is not None
+                    continue
                 totals["linked" if c else "unlinked"] += self.set_link(e, c)
         return totals
 

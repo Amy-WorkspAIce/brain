@@ -56,6 +56,7 @@ async def system(request: Request) -> dict:
         "accounts": bool(s.hub_secret),
         "me": {"username": me.username, "admin": me.admin} if me else None,
         "admin": b.admin(),
+        "directory": request.app.state.directory is not None,
         "counts": b.counts(),
     }
 
@@ -88,9 +89,14 @@ async def entries(
     return _brain(request).visible(q[:200], kind, scope, max(1, min(limit, 2000)), status, near)
 
 
+async def _to_directory(request: Request) -> None:
+    """People the person just told Brain about go to their Directory now, not next round."""
+    await request.app.state.analyzer.sync_directory({_brain(request).me()})
+
+
 @router.post("/entries", status_code=201)
 async def add_entry(request: Request, body: NewEntry) -> dict:
-    return _run(
+    e = _run(
         _brain(request).add,
         body.title,
         body.kind,
@@ -99,6 +105,9 @@ async def add_entry(request: Request, body: NewEntry) -> dict:
         body.visibility,
         proposed=False,
     )
+    if e["kind"] == "person":
+        await _to_directory(request)
+    return e
 
 
 @router.get("/entries/{entry_id}")
@@ -121,6 +130,29 @@ async def entry_contact(request: Request, entry_id: str) -> dict:
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"Couldn't reach Directory: {exc}") from exc
     return {"available": True, "contact": contact}
+
+
+@router.post("/entries/{entry_id}/contact")
+async def add_to_directory(request: Request, entry_id: str) -> dict:
+    """Put this person in Directory: link the matching contact, or add one to your contacts."""
+    reader = request.app.state.directory
+    if reader is None:
+        raise HTTPException(409, "Directory isn't connected to Brain.")
+    _run(_brain(request).contact_wanted, entry_id)
+    try:
+        contact = await reader.add_one(entry_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Couldn't reach Directory: {exc}") from exc
+    return {"contact": contact}
+
+
+@router.delete("/entries/{entry_id}/contact", status_code=204)
+async def not_a_contact(request: Request, entry_id: str) -> Response:
+    """This person isn't one to keep in Directory: unlink, and don't add them again."""
+    _run(_brain(request).no_contact_please, entry_id)
+    return Response(status_code=204)
 
 
 @router.patch("/entries/{entry_id}")
@@ -301,7 +333,51 @@ class Skip(BaseModel):
 
 @router.post("/questions/{qid}/answer")
 async def answer(request: Request, qid: str, body: Answer) -> dict:
-    return _run(_brain(request).answer, qid, body.answer)
+    result = _run(_brain(request).answer, qid, body.answer)
+    await _to_directory(request)
+    return result
+
+
+@router.post("/questions/{qid}/again")
+async def answer_again(request: Request, qid: str) -> dict:
+    """Take an answer back and talk the question through again (AMY-204)."""
+    return _run(request.app.state.talks.again, qid)
+
+
+class TalkIn(BaseModel):
+    kind: Literal["question", "entry"]
+    ref: str = Field(min_length=1, max_length=40)
+    text: str = Field(min_length=1, max_length=4000)
+
+
+@router.get("/talks")
+async def current_talk(
+    request: Request, kind: Literal["question", "entry"], ref: str
+) -> dict | None:
+    """The open talk about a question or an entry, if there is one."""
+    return _run(request.app.state.talks.current, kind, ref)
+
+
+@router.post("/talks")
+async def talk(request: Request, body: TalkIn) -> dict:
+    """Say something to Amy about a question or an entry (AMY-203, AMY-205)."""
+    try:
+        return await request.app.state.talks.say(body.kind, body.ref, body.text)
+    except BrainError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.post("/talks/{talk_id}/save")
+async def save_talk(request: Request, talk_id: str) -> dict:
+    """Save what Amy proposed in the talk."""
+    result = _run(request.app.state.talks.apply, talk_id)
+    await _to_directory(request)
+    return result
+
+
+@router.post("/talks/{talk_id}/drop")
+async def drop_talk(request: Request, talk_id: str) -> dict:
+    return _run(request.app.state.talks.drop, talk_id)
 
 
 @router.post("/questions/{qid}/skip")

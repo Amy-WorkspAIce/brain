@@ -47,7 +47,8 @@ class FakeDirectory:
         if path == "/api/contacts" and req.method == "POST":
             body = json.loads(req.content)
             c = {"id": f"c-new-{len(book)}", "name": body["name"], "member": None, "mine": True,
-                 "fields": [f | {"public": False} for f in body["fields"]]}  # fmt: skip
+                 "fields": [f | {"public": False} for f in body.get("fields", [])],
+                 "tags": body.get("tags", [])}  # fmt: skip
             book.append(c)
             return httpx.Response(201, json=c)
         if path.endswith("/link"):
@@ -60,6 +61,10 @@ class FakeDirectory:
             c = next(c for c in book if c["id"] == cid)
             c["fields"] += [f | {"public": False} for f in json.loads(req.content)["fields"]]
             return httpx.Response(200, json=c)
+        if path.startswith("/api/contacts/") and req.method == "DELETE":
+            cid = path.split("/")[3]
+            book[:] = [c for c in book if c["id"] != cid]
+            return httpx.Response(204)
         if path.startswith("/api/contacts/") or path.startswith("/api/directory/"):
             cid = path.split("/")[3]
             pool = self.public if path.startswith("/api/directory/") else book + self.public

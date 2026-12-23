@@ -26,6 +26,7 @@ from app.directory_source import DirectoryReader
 from app.meaning import Meaning
 from app.scopes import SCOPES
 from app.security import load_or_create_api_key, require_api_key
+from app.talk import Talks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -73,6 +74,11 @@ def create_app(
         app.state.brain, settings, app.state.ai, lambda: app.state.http, people_names,
         app.state.meaning, app.state.directory,
     )  # fmt: skip
+    app.state.talks = Talks(
+        app.state.brain,
+        app.state.ai if settings.ai_url and settings.ai_key else None,
+        app.state.analyzer.pick_model,
+    )
     app.state.mcp = McpServer(
         "Brain", __version__, tools.INSTRUCTIONS,
         tools.tools(app.state.brain, app.state.meaning), scopes=SCOPES,

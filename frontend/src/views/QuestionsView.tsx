@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { when, type MutedSource, type Question } from "../api";
+import { when, type MutedSource, type Question, type Talk } from "../api";
 import type { Ctx } from "../App";
 import { Icon } from "@amy-workspaice/suite/icons";
 import { appName, openInApp } from "../openInApp";
+import { TalkBox } from "./TalkBox";
 
 export function QuestionsView({ ctx }: { ctx: Ctx }) {
   const { api, onError, open, changed, touch } = ctx;
@@ -10,6 +11,7 @@ export function QuestionsView({ ctx }: { ctx: Ctx }) {
   const [questions, setQuestions] = useState<Question[] | null>(null);
   const [muted, setMuted] = useState<string[]>([]);
   const [mutedSources, setMutedSources] = useState<MutedSource[]>([]);
+  const [reopened, setReopened] = useState<{ id: string; talk: Talk } | null>(null);
 
   useEffect(() => {
     api
@@ -26,8 +28,9 @@ export function QuestionsView({ ctx }: { ctx: Ctx }) {
     <div className="page">
       <h1>Questions</h1>
       <p className="muted">
-        Gaps only you can fill: who someone is to you, what a project of yours is for. Answer what you like and skip the rest. If a question
-        isn't yours to answer, say so and Brain stops asking about it. Answers are saved privately to your brain.
+        Gaps only you can fill: who someone is to you, what a project of yours is for. Answer in your own words: Amy may ask back, and
+        shows what she'll save before she saves it. Skip what you like; if a question isn't yours to answer, say so and Brain stops asking
+        about it. Answers are saved privately to your brain, and you can answer again later.
       </p>
       <div className="tabs">
         {(["open", "answered", "skipped"] as const).map((s) => (
@@ -38,7 +41,20 @@ export function QuestionsView({ ctx }: { ctx: Ctx }) {
       </div>
       {questions?.length === 0 && <p className="muted">{status === "open" ? "No questions right now." : "None yet."}</p>}
       {questions?.map((q) => (
-        <QuestionCard key={q.id} q={q} ctx={ctx} onOpen={open} onDone={touch} onError={onError} />
+        <QuestionCard
+          key={q.id}
+          q={q}
+          ctx={ctx}
+          onOpen={open}
+          onDone={touch}
+          onError={onError}
+          start={reopened?.id === q.id ? reopened.talk : null}
+          onReopened={(talk) => {
+            setReopened({ id: q.id, talk });
+            setStatus("open");
+            touch();
+          }}
+        />
       ))}
       {mutedSources.length > 0 && (
         <section>
@@ -98,14 +114,17 @@ function QuestionCard({
   onOpen,
   onDone,
   onError,
+  start,
+  onReopened,
 }: {
   q: Question;
   ctx: Ctx;
   onOpen: (id: string) => void;
   onDone: () => void;
   onError: (e: unknown) => void;
+  start: Talk | null;
+  onReopened: (talk: Talk) => void;
 }) {
-  const [answer, setAnswer] = useState("");
   const [busy, setBusy] = useState(false);
   const act = (p: Promise<unknown>) => {
     setBusy(true);
@@ -147,45 +166,51 @@ function QuestionCard({
         )}
       </p>
       {q.status === "open" ? (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (answer.trim()) act(ctx.api.answer(q.id, answer.trim()));
-          }}
-        >
-          <textarea rows={2} placeholder="Your answer" value={answer} onChange={(e) => setAnswer(e.target.value)} />
-          <div className="row">
-            <button className="primary" type="submit" disabled={busy || !answer.trim()}>
-              Answer
+        <TalkBox ctx={ctx} kind="question" refId={q.id} placeholder="Your answer, in your own words" start={start} onSaved={onDone}>
+          <button className="secondary" type="button" disabled={busy} onClick={() => act(ctx.api.skip(q.id))}>
+            Skip
+          </button>
+          <button
+            className="link small"
+            type="button"
+            disabled={busy}
+            title="Skip it, and stop asking about the same thing or from the same place"
+            onClick={() => act(ctx.api.skip(q.id, false, true))}
+          >
+            Not for me
+          </button>
+          {src && (
+            <button className="link small" type="button" disabled={busy} onClick={() => act(ctx.api.skipSource(q.id))}>
+              Skip all from {from}
             </button>
-            <button className="secondary" type="button" disabled={busy} onClick={() => act(ctx.api.skip(q.id))}>
-              Skip
+          )}
+          {q.topic && (
+            <button className="link small" type="button" disabled={busy} onClick={() => act(ctx.api.skip(q.id, true))}>
+              Stop asking about {q.topic}
             </button>
-            <button
-              className="link small"
-              type="button"
-              disabled={busy}
-              title="Skip it, and stop asking about the same thing or from the same place"
-              onClick={() => act(ctx.api.skip(q.id, false, true))}
-            >
-              Not for me
-            </button>
-            {src && (
-              <button className="link small" type="button" disabled={busy} onClick={() => act(ctx.api.skipSource(q.id))}>
-                Skip all from {from}
-              </button>
-            )}
-            {q.topic && (
-              <button className="link small" type="button" disabled={busy} onClick={() => act(ctx.api.skip(q.id, true))}>
-                Stop asking about {q.topic}
-              </button>
-            )}
-          </div>
-        </form>
+          )}
+        </TalkBox>
       ) : (
         <>
           {q.answer && <p className="muted">{q.answer}</p>}
           {q.reason_text && <p className="faint small">{q.reason_text}</p>}
+          <div className="row">
+            <button
+              className="link small"
+              disabled={busy}
+              title={q.status === "answered" ? "Take this answer back and answer again" : "Ask this question again"}
+              onClick={() => {
+                setBusy(true);
+                ctx.api
+                  .answerAgain(q.id)
+                  .then(onReopened)
+                  .catch(onError)
+                  .finally(() => setBusy(false));
+              }}
+            >
+              <Icon name="redo" /> {q.status === "answered" ? "Answer again" : "Ask me again"}
+            </button>
+          </div>
         </>
       )}
     </div>

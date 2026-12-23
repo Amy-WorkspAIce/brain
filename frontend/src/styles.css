@@ -186,3 +186,17 @@ button.danger-button { background: var(--danger); color: #fff; border-color: tra
 .contact-card { display: flex; flex-direction: column; gap: 6px; }
 .contact-fields { display: grid; gap: 6px; margin: 0; }
 .contact-fields dd { margin: 0; }
+
+.talk { display: flex; flex-direction: column; gap: var(--space-2); }
+.talk form { display: flex; flex-direction: column; gap: var(--space-2); }
+.talk-messages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.talk-msg { max-width: 85%; padding: var(--space-2) var(--space-3); border: 1px solid var(--line); background: var(--night-200); }
+.talk-msg p { margin: 2px 0 0; white-space: pre-wrap; }
+.talk-msg.you { align-self: flex-end; background: var(--night-100); }
+.talk-msg.amy { align-self: flex-start; border-color: var(--magenta); }
+.talk-msg.earlier { opacity: 0.7; border-style: dashed; }
+.talk-proposal { border: 1px solid var(--magenta); padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); }
+.talk-proposal ul { margin: 0; padding-left: var(--space-4); }
+.talk-entry { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) 0; border-top: 1px solid var(--line); }
+.talk-open { align-self: flex-start; }
+@media (max-width: 600px) { .talk-msg { max-width: 100%; } }

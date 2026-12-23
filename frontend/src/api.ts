@@ -118,6 +118,17 @@ export type Question = {
   reason_text: string | null;
 };
 
+export type TalkMessage = { role: "you" | "amy"; text: string; at: number; earlier?: boolean };
+export type Talk = {
+  id: string;
+  kind: "question" | "entry";
+  ref: string;
+  status: "open" | "done" | "dropped";
+  messages: TalkMessage[];
+  proposal: { lines: string[] } | null;
+  updated_at: number;
+};
+
 export type MutedSource = { kind: "source" | "entry"; ref: string; label: string };
 
 export type Activity = {
@@ -140,6 +151,7 @@ export type SystemInfo = {
   accounts: boolean;
   me: { username: string; admin: boolean } | null;
   admin: boolean;
+  directory?: boolean;
   counts: Record<string, number>;
 };
 
@@ -215,6 +227,14 @@ export class Api {
   answer = (id: string, answer: string) => this.send<{ answered: boolean; entry: string }>(`/api/questions/${id}/answer`, "POST", { answer });
   skip = (id: string, mute = false, notForMe = false) =>
     this.send<{ skipped: boolean; muted: boolean }>(`/api/questions/${id}/skip`, "POST", { mute, not_for_me: notForMe });
+  answerAgain = (id: string) => this.send<Talk & { undone: number; kept: string[] }>(`/api/questions/${id}/again`, "POST");
+  currentTalk = (kind: Talk["kind"], ref: string) =>
+    this.request<Talk | null>(`/api/talks?${new URLSearchParams({ kind, ref })}`);
+  talk = (kind: Talk["kind"], ref: string, text: string) => this.send<Talk>("/api/talks", "POST", { kind, ref, text });
+  saveTalk = (id: string) => this.send<Talk & { changes: { action: string; text: string }[] }>(`/api/talks/${id}/save`, "POST");
+  dropTalk = (id: string) => this.send<Talk>(`/api/talks/${id}/drop`, "POST");
+  addToDirectory = (id: string) => this.send<{ contact: LinkedContact }>(`/api/entries/${id}/contact`, "POST");
+  notAContact = (id: string) => this.send<void>(`/api/entries/${id}/contact`, "DELETE");
   skipSource = (id: string) => this.send<{ skipped: number }>(`/api/questions/${id}/skip-source`, "POST");
   unmuteSource = (kind: MutedSource["kind"], ref: string) =>
     this.send<MutedSource[]>("/api/sources/muted", "PUT", { kind, ref, muted: false });

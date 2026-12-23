@@ -78,6 +78,18 @@ CREATE TABLE IF NOT EXISTS contact_links (
     member TEXT,
     linked_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS no_contact (
+    entry_id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,
+    at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS directory_todo (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    action TEXT NOT NULL,
+    contact_id TEXT NOT NULL,
+    at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS link_types (
     id TEXT PRIMARY KEY,
     label TEXT NOT NULL,
@@ -165,6 +177,18 @@ CREATE TABLE IF NOT EXISTS source_aliases (
     entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
     PRIMARY KEY (owner, app, title, kind)
 );
+CREATE TABLE IF NOT EXISTS talks (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    messages TEXT NOT NULL DEFAULT '[]',
+    proposal TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS talks_by_ref ON talks(owner, kind, ref, status);
 CREATE TABLE IF NOT EXISTS entry_vectors (
     entry_id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
     model TEXT NOT NULL,
@@ -229,6 +253,7 @@ class Database:
                 ("questions", "subject"),
                 ("questions", "source"),
                 ("questions", "reason"),
+                ("questions", "changes"),
             ):
                 have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
                 if column not in have:

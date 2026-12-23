@@ -4,6 +4,7 @@ import type { Ctx } from "../App";
 import { Icon } from "@amy-workspaice/suite/icons";
 import { appName, openInApp } from "../openInApp";
 import { Badges } from "./common";
+import { TalkBox } from "./TalkBox";
 
 export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClose: () => void }) {
   const { api, system, onError, open, touch } = ctx;
@@ -14,6 +15,7 @@ export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClos
   const [missing, setMissing] = useState(false);
   const [merging, setMerging] = useState(false);
   const [sure, setSure] = useState(false);
+  const [talking, setTalking] = useState(false);
 
   const load = () =>
     api
@@ -31,6 +33,7 @@ export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClos
     void load();
     setMerging(false);
     setSure(false);
+    setTalking(false);
     api.linkTypes().then(setTypes).catch(onError);
   }, [id]);
 
@@ -134,7 +137,52 @@ export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClos
               {e.source_label && !e.sources.length && ` · from ${e.source_label}`}
               {!e.mine && ` · ${e.owner_name}'s`}
             </p>
+            {e.can_edit &&
+              (talking ? (
+                <section className="talk-entry">
+                  <h3>What's wrong or missing?</h3>
+                  <TalkBox
+                    ctx={ctx}
+                    kind="entry"
+                    refId={e.id}
+                    placeholder="Tell Amy in your own words, e.g. “She moved to Denver last year”"
+                    onSaved={() => {
+                      touch();
+                      setTalking(false);
+                      void load();
+                    }}
+                  >
+                    <button className="link small" type="button" onClick={() => setTalking(false)}>
+                      Close
+                    </button>
+                  </TalkBox>
+                </section>
+              ) : (
+                <button className="link small talk-open" onClick={() => setTalking(true)}>
+                  <Icon name="comment" /> Something wrong? Tell Amy
+                </button>
+              ))}
             {e.contact && <ContactCard ctx={ctx} entryId={e.id} name={e.contact.name} onOpen={(cid) => openSource("directory", `/c/${cid}`)} />}
+            {e.kind === "person" && e.can_edit && !e.you && system?.directory && (
+              <div className="row">
+                {e.contact ? (
+                  <button
+                    className="link small"
+                    title="Unlink this person from Directory, and don't add them again"
+                    onClick={() => api.notAContact(e.id).then(() => { touch(); return load(); }).catch(onError)}
+                  >
+                    Not a contact
+                  </button>
+                ) : (
+                  <button
+                    className="secondary"
+                    onClick={() => api.addToDirectory(e.id).then(() => { touch(); return load(); }).catch(onError)}
+                  >
+                    <Icon name="user" /> Add to Directory
+                  </button>
+                )}
+              </div>
+            )}
             {e.source_gone && (
               <div className="notice warn">
                 The {e.sources.length === 1 ? "file" : "files"} this came from {e.sources.length === 1 ? "is" : "are"} gone, so it may be out of date.
