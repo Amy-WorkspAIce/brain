@@ -12,6 +12,7 @@ from amy_common.backup import apply_pending_restore, backup_router, sqlite_expor
 from amy_common.hub_accounts import HubAccounts
 from amy_common.mcp import McpServer
 from amy_common.people import People
+from amy_common.search import search_router
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
@@ -29,6 +30,16 @@ from app.security import load_or_create_api_key, require_api_key
 from app.talk import Talks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+def _finder(app: FastAPI):
+    """Home's one search box (AMY-212): entries the person may browse, words and meaning."""
+
+    async def find(q: str, limit: int) -> list[dict]:
+        near = await app.state.meaning.nearest(q) if q.strip() else []
+        return app.state.brain.search(q, limit, near)
+
+    return find
 
 
 def create_app(
@@ -91,6 +102,7 @@ def create_app(
     app.include_router(routes.public)
     app.include_router(app.state.people.router(on_deleted=app.state.brain.delete_person))
     app.include_router(routes.router)
+    app.include_router(search_router("Brain", _finder(app), require_api_key, "/api/search/items"))
     app.include_router(app.state.hub_accounts.router(require_api_key))
     app.include_router(routes.mcp)
     _mount_frontend(app, settings)

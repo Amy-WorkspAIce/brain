@@ -257,6 +257,12 @@ def test_search_by_meaning_finds_what_words_miss(client, world):
     assert [e["title"] for e in found] == ["Sam Lee"]
     hits = client.get("/api/search", headers=sam, params={"q": "how much can we spend"}).json()
     assert [(h["title"], h["open"].startswith("/e/")) for h in hits] == [("Budget", True)]
+    shared = client.get("/api/search/items", headers=sam, params={"q": "how much can we spend"})
+    assert [(i["title"], i["kind"]) for i in shared.json()["items"]] == [
+        ("Budget", hits[0]["kind"])
+    ]
+    designs = client.get("/api/search/items", headers=sam, params={"q": "designs"}).json()
+    assert [i["title"] for i in designs["items"]] == ["Sam Lee"]
 
     world.embeddings = False
     client.app.state.meaning.off_until = 0
