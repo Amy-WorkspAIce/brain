@@ -134,6 +134,33 @@ async def entry_contact(request: Request, entry_id: str) -> dict:
     return {"available": True, "contact": contact}
 
 
+@router.get("/entries/{entry_id}/face/small")
+async def entry_face(request: Request, entry_id: str) -> Response:
+    """A small picture of a person entry, from the Directory contact it's linked to, for
+    Home's search (AMY-241)."""
+    brain = _brain(request)
+    e = _run(brain.entry, entry_id)
+    link = brain.db.one("SELECT * FROM contact_links WHERE entry_id = ?", (entry_id,))
+    reader = request.app.state.directory
+    if link is None or reader is None:
+        raise HTTPException(404, "There's no picture of this.")
+    who = e["owner"] if e["owner"] == brain.me() else SHARED
+    try:
+        got = await reader.picture(link["contact_id"], who, small=True)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Couldn't reach Directory: {exc}") from exc
+    if got is None:
+        raise HTTPException(404, "There's no picture of this.")
+    return Response(got[0], media_type=got[1], headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/my-day")
+async def my_day(request: Request) -> dict:
+    """Home's My day (AMY-236): possible duplicates waiting for you to review. Questions stay
+    in Home's own Brain box, since they need an answer."""
+    return _brain(request).my_day()
+
+
 @router.post("/entries/{entry_id}/contact")
 async def add_to_directory(request: Request, entry_id: str) -> dict:
     """Put this person in Directory: link the matching contact, or add one to your contacts."""

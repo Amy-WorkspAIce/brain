@@ -189,20 +189,31 @@ class DirectoryReader:
                 return None
             raise
 
+    async def picture(
+        self, contact_id: str, owner: str, small: bool = False
+    ) -> tuple[bytes, str] | None:
+        """The contact's picture and its type: Directory answers from their photo or the Immich
+        face they're linked to, so Brain never holds an Immich key (AMY-225). ``small`` asks
+        for the square thumbnail lists use (Directory 0.8+), else the full picture."""
+        paths = ["/face/small", "/face"] if small else ["/face"]
+        for tail in paths:
+            resp = await self.http().get(
+                f"{self.url}/api/contacts/{contact_id}{tail}", headers=self.headers(owner),
+                timeout=20,
+            )  # fmt: skip
+            media = resp.headers.get("content-type", "").split(";")[0].strip()
+            if resp.status_code == 200 and media.startswith("image/"):
+                return (resp.content, media) if len(resp.content) <= MAX_FACE else None
+            if resp.status_code != 404:
+                return None
+        return None
+
     async def face(self, contact_id: str, owner: str) -> str | None:
-        """The contact's picture as a data URL: Directory answers from their photo or the Immich
-        face they're linked to, so Brain never holds an Immich key (AMY-225)."""
-        resp = await self.http().get(
-            f"{self.url}/api/contacts/{contact_id}/face", headers=self.headers(owner), timeout=20
-        )
-        media = resp.headers.get("content-type", "").split(";")[0].strip()
-        if (
-            resp.status_code != 200
-            or not media.startswith("image/")
-            or len(resp.content) > MAX_FACE
-        ):
+        """The contact's picture as a data URL, or None."""
+        got = await self.picture(contact_id, owner)
+        if got is None:
             return None
-        return f"data:{media};base64," + base64.b64encode(resp.content).decode()
+        return f"data:{got[1]};base64," + base64.b64encode(got[0]).decode()
 
     def match(self, entry: dict, contacts: list[dict], self_user: str | None) -> dict | None:
         if entry.get("self_of"):

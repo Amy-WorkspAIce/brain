@@ -159,3 +159,14 @@ def test_settings_and_system(client):
     assert client.get("/api/settings", headers=sam).status_code == 403
     assert client.post("/api/analyze", headers=sam).status_code == 403
     assert client.get("/api/settings", headers=AUTH).status_code == 200
+
+
+def test_my_day_lists_possible_duplicates_amy_236(client):
+    assert client.get("/api/my-day", headers=AUTH).json() == {"app": "Brain", "cards": []}
+    for title in ("Acme", "Acme Corp", "Bolt"):
+        client.post("/api/entries", headers=AUTH, json={"title": title, "kind": "org"})
+    [card] = client.get("/api/my-day", headers=AUTH).json()["cards"]
+    assert card["id"] == "duplicates" and card["more"] == 0
+    [item] = card["items"]
+    assert set(item["title"].split(" and ")) == {"Acme", "Acme Corp"}
+    assert item["badge"] == "Review" and item["open"] == "/"

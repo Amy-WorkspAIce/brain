@@ -43,8 +43,9 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   it in your other entries. Undoable.
 - **Download my brain**: all your entries, relationships, sources, questions and activity as JSON
   (Settings). When an account is deleted in the hub, its brain is deleted too.
-- **In Home and chat**: Home's search includes Brain, and My day shows up to two questions to
-  answer. Amy may ask one fitting question in a chat (AI Platform 0.27+); your answer is saved.
+- **In Home and chat**: Home's search includes Brain (people show their Directory photo or
+  face), My day shows up to two questions to answer, and a "Maybe the same" card when entries
+  look like duplicates to review. Amy may ask one fitting question in a chat (AI Platform 0.27+); your answer is saved.
 - **Everything**: search and filter by kind and whose knowledge (mine, shared, other people's
   public).
 - **Entries** with details, kind, where they came from, and who added them (you or Amy).
@@ -131,7 +132,9 @@ All routes need `Authorization: Bearer <key or session>`.
 | POST | `/api/entries/{id}/forget-everything` | Forget the entry and every mention of it. |
 | GET | `/api/duplicates`; POST `/api/duplicates/dismiss` | Possible duplicates; `{a, b}` aren't. |
 | POST | `/api/duplicates/relate` | `{a, b, type: part_of\|related}`: link them instead (a part of b). |
-| GET | `/api/search?q=&limit=` | For Home's search: `[{id, title, kind, snippet, open}]`. |
+| GET | `/api/search?q=&limit=` | For Home's search: `[{id, title, kind, snippet, open, image}]`. |
+| GET | `/api/entries/{id}/face/small` | A person entry's small picture, from its Directory contact. |
+| GET | `/api/my-day` | Home's My day card: possible duplicates to review (AMY-236). |
 | GET | `/api/me/export` | Download my brain (people only, not service keys). |
 | GET | `/api/graph?scope=&kind=&near=` | `{entries, links, types, sources}`. |
 | POST | `/api/links` | `{from, to, type, details, since, until}`: ids or titles. |

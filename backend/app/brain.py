@@ -1617,7 +1617,21 @@ class Brain:
     def search(self, q: str, limit: int = 20, near: list[str] | None = None) -> list[dict]:
         """For Home's search (AMY-142): entries this person may browse, with a snippet."""
         out = []
-        for e in self.visible(q, limit=limit, near=near):
+        found = self.visible(q, limit=limit, near=near)
+        ids = [e["id"] for e in found if e["kind"] == "person"]
+        marks = ",".join("?" * len(ids))
+        pictured = {
+            r["entry_id"]
+            for r in (
+                self.db.rows(
+                    f"SELECT entry_id FROM contact_links WHERE entry_id IN ({marks})",  # noqa: S608
+                    tuple(ids),
+                )
+                if ids
+                else []
+            )
+        }
+        for e in found:
             flat = " ".join(e["details"].split())
             out.append(
                 {
@@ -1628,9 +1642,26 @@ class Brain:
                     "whose": "yours" if e["mine"] else e["owner_name"],
                     "open": f"/e/{e['id']}",
                     "updated_at": e["updated_at"],
+                    "image": f"/api/entries/{e['id']}/face/small" if e["id"] in pictured else "",
                 }
             )
         return out
+
+    def my_day(self, limit: int = 3) -> dict:
+        """Home's My day card (AMY-236): pairs that may be the same thing, to merge, relate or
+        mark as different in Brain. No card when there's nothing to review."""
+        pairs = self.duplicates()
+        items = [
+            {"id": f"{p['a']['id']}:{p['b']['id']}", "kind": "duplicate", "badge": "Review",
+             "title": f"{p['a']['title']} and {p['b']['title']}",
+             "snippet": "May be the same " + p["a"]["kind"], "open": "/"}
+            for p in pairs[:limit]
+        ]  # fmt: skip
+        if not items:
+            return {"app": "Brain", "cards": []}
+        card = {"id": "duplicates", "title": "Maybe the same", "items": items,
+                "more": max(0, len(pairs) - limit), "open": "/"}  # fmt: skip
+        return {"app": "Brain", "cards": [card]}
 
     def question_for(self, message: str) -> dict | None:
         """At most one open question that fits what the message is about (AMY-152): its topic

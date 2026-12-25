@@ -65,6 +65,8 @@ class FakeDirectory:
             cid = path.split("/")[3]
             book[:] = [c for c in book if c["id"] != cid]
             return httpx.Response(204)
+        if path.endswith("/face/small"):
+            return httpx.Response(404, json={})
         if path.endswith("/face"):
             linked = any(c["id"] == path.split("/")[3] and c.get("immich") for c in book)
             return httpx.Response(200, content=b"jpg", headers={"content-type": "image/jpeg"}) \
@@ -143,6 +145,16 @@ def test_people_link_to_their_contacts_and_details_move_to_directory(setup):
     fake.books[""][0]["immich"] = {"type": "person", "id": "p1", "name": "Sam"}
     shown = client.get(f"/api/entries/{sam['id']}/contact", headers=alex).json()
     assert shown["contact"]["photo"] == "data:image/jpeg;base64,anBn"
+
+    hits = client.get("/api/search/items", params={"q": "sam lee"}, headers=alex).json()["items"]
+    [hit] = [h for h in hits if h["id"] == sam["id"]]
+    assert hit["image"] == f"/api/entries/{sam['id']}/face/small"
+    pic = client.get(hit["image"], headers=alex)
+    assert pic.status_code == 200 and pic.content == b"jpg"
+    assert pic.headers["content-type"] == "image/jpeg"
+    assert ("GET", "/api/contacts/c-sam/face/small", "") in fake.calls
+    fake.books[""][0].pop("immich")
+    assert client.get(hit["image"], headers=alex).status_code == 404
 
 
 def test_each_brain_uses_its_own_address_book(setup):

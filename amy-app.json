@@ -11,6 +11,7 @@
   "key_env": "AMY_API_KEY",
   "mcp": "/mcp",
   "search": "/api/search/items",
+  "myday": "/api/my-day",
   "requires": {
     "ai": {
       "url_env": "AMY_AI_URL",
