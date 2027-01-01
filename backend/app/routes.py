@@ -134,6 +134,39 @@ async def entry_contact(request: Request, entry_id: str) -> dict:
     return {"available": True, "contact": contact}
 
 
+class ContactNames(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    names: dict[str, str] | None = None
+    name_auto: bool | None = None
+
+
+@router.patch("/entries/{entry_id}/contact")
+async def change_contact_names(request: Request, entry_id: str, body: ContactNames) -> dict:
+    """Change a person's name in parts (first, middle, last, prefix, suffix, how to say it)
+    from Brain: it's kept on their Directory contact, Brain's store for names and contact
+    details (ADR-0022); the next sync brings a new display name back to the entry."""
+    brain = _brain(request)
+    e = _run(brain.entry, entry_id, True)
+    link = brain.db.one("SELECT * FROM contact_links WHERE entry_id = ?", (entry_id,))
+    reader = request.app.state.directory
+    if reader is None:
+        raise HTTPException(409, "Directory isn't connected to Brain.")
+    if link is None or e["owner"] != brain.me():
+        raise HTTPException(409, "They aren't in your Directory yet. Add them there first.")
+    fields = {k: v for k, v in body.model_dump().items() if v is not None}
+    try:
+        contact = await reader.call(
+            "PATCH", f"/api/contacts/{link['contact_id']}", e["owner"], json=fields
+        )
+    except httpx.HTTPStatusError as exc:
+        detail = exc.response.text[:200]
+        raise HTTPException(exc.response.status_code, detail) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Couldn't reach Directory: {exc}") from exc
+    await _to_directory(request)
+    return {"available": True, "contact": contact}
+
+
 @router.get("/entries/{entry_id}/face/small")
 async def entry_face(request: Request, entry_id: str) -> Response:
     """A small picture of a person entry, from the Directory contact it's linked to, for
@@ -201,15 +234,53 @@ async def forget_entry(request: Request, entry_id: str) -> Response:
 
 class MergeIn(BaseModel):
     into: str = Field(min_length=1, max_length=40)
+    also_called: bool | None = None
+    keep_details: bool = True
 
 
 @router.post("/entries/{entry_id}/merge")
 async def merge_entry(request: Request, entry_id: str, body: MergeIn) -> dict:
-    """Fold this entry into ``into`` (the one kept); undoable from Activity. Their contacts
-    in Directory are merged too."""
-    kept = _run(_brain(request).merge, entry_id, body.into)
+    """Fold this entry into ``into`` (the one kept, or "me" for You); undoable from Activity.
+    Their contacts in Directory are merged too."""
+    brain = _brain(request)
+    into = body.into
+    if into in ("me", "you"):
+        you = brain.self_entry(brain.me())
+        if you is None:
+            raise HTTPException(404, "You have no entry of your own yet.")
+        into = you["id"]
+    kept = _run(brain.merge, entry_id, into, body.also_called, body.keep_details)
     await _to_directory(request)
     return kept
+
+
+class NotPersonIn(BaseModel):
+    kind: str | None = Field(default=None, max_length=40)
+
+
+@router.post("/entries/{entry_id}/not-a-person")
+async def not_a_person(request: Request, entry_id: str, body: NotPersonIn) -> dict:
+    """It isn't a person (a character, a code name, a milestone): it becomes ``kind``, or is
+    forgotten when none is given; the contact Brain added for it leaves Directory. Undoable
+    from Activity (AMY-253)."""
+    result = _run(_brain(request).not_a_person, entry_id, body.kind)
+    await _to_directory(request)
+    return result
+
+
+@router.post("/entries/{entry_id}/real-person")
+async def real_person(request: Request, entry_id: str) -> dict:
+    """Someone Brain only read about is a real person you know: they can go to Directory."""
+    e = _run(_brain(request).real_person, entry_id)
+    await _to_directory(request)
+    return e
+
+
+@router.get("/people/review")
+async def review_people(request: Request) -> list[dict]:
+    """People that may not be people (or may be you), with what Brain suggests. A dry run:
+    nothing changes until you act on one."""
+    return _brain(request).review_people()
 
 
 @router.post("/entries/{entry_id}/forget-everything")

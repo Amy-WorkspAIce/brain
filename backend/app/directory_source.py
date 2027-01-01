@@ -239,10 +239,17 @@ class DirectoryReader:
         return best
 
     def wanted(self, e: dict) -> bool:
-        """Whether Brain should add this person to the owner's contacts on its own."""
+        """Whether Brain should add this person to the owner's contacts on its own: only
+        people known to be real (AMY-253) that the person told Brain about, or that Brain read
+        about and the person then said are real. People an app keeps in step (Tasks, a
+        calendar) stay in that app."""
         if e["owner"] == SHARED or e.get("self_of") or e["status"] != "active":
             return False
-        if (e.get("source_app") or "") not in FROM_THE_PERSON:
+        if not e.get("human") or (e.get("source_app") or "") in KEPT_IN_STEP:
+            return False
+        if (e.get("source_app") or "") not in FROM_THE_PERSON and not self.brain.db.one(
+            "SELECT 1 FROM entry_sources WHERE entry_id = ?", (e["id"],)
+        ):
             return False
         return not self.brain.db.one("SELECT 1 FROM no_contact WHERE entry_id = ?", (e["id"],))
 
@@ -300,6 +307,19 @@ class DirectoryReader:
             payload = json.loads(t["payload"] or "{}")
             try:
                 if t["action"] == "delete":
+                    if payload.get("not_person"):
+                        resp = await self.http().delete(
+                            f"{self.url}/api/contacts/{t['contact_id']}",
+                            params={"not_person": "true"}, headers=self.headers(t["owner"]),
+                            timeout=20,
+                        )  # fmt: skip
+                        resp.raise_for_status()
+                        self.brain.db.run(
+                            "UPDATE directory_todo SET status = 'done', result = ? WHERE id = ?",
+                            (resp.headers.get("x-activity-id"), t["id"]),
+                        )
+                        done += 1
+                        continue
                     await self.call("DELETE", f"/api/contacts/{t['contact_id']}", t["owner"])
                 elif t["action"] == "merge":
                     merged = await self.call(
@@ -346,6 +366,7 @@ class DirectoryReader:
         totals = {"linked": 0, "unlinked": 0, "moved": 0, "added": 0, "brains": 0,
                   "renamed": 0, "merged": 0, "related": 0, "unrelated": 0}  # fmt: skip
         totals["removed"] = await self.outbox()
+        totals["people_again"] = await self.undone_there()
         self.brain.db.run(
             "DELETE FROM contact_links WHERE entry_id IN (SELECT id FROM entries "
             "WHERE kind != 'person' OR status != 'active')"
@@ -404,6 +425,8 @@ class DirectoryReader:
             moved, c = await self.move(owner, e, c)
             totals["moved"] += moved
         if c is None and self.was_linked(e):
+            if link and await self.removed_as_not_person(owner, e, link):
+                return
             self.brain.not_a_contact(e["id"], e["owner"])
         elif c is None and self.wanted(e):
             c = await self.add(owner, e)
@@ -415,6 +438,44 @@ class DirectoryReader:
             renamed, c, e = await self.rename(owner, e, c, link)
             totals["renamed"] += renamed
         totals["linked" if c else "unlinked"] += self.set_link(e, c)
+
+    async def removed_as_not_person(self, owner: str, e: dict, link: dict) -> bool:
+        """The contact was deleted in Directory as "not a person": Brain keeps what it knows
+        as a thing, not a person (AMY-253). Undoing either side undoes both."""
+        try:
+            found = await self.call(
+                "GET", "/api/contacts/removed", owner, params={"ids": link["contact_id"]}
+            )
+        except (httpx.HTTPError, ValueError):
+            return False
+        why = ((found or {}).get("removed") or {}).get(link["contact_id"])
+        if not why or not why.get("not_person") or e.get("self_of"):
+            return False
+        with acting_for(owner), as_amy():
+            self.brain.not_a_person(e["id"], "thing", from_directory=why.get("activity_id"))
+        return True
+
+    async def undone_there(self) -> int:
+        """A "not a person" removal Directory undid: the contact is back, so the person is a
+        person again here too."""
+        back = 0
+        for a in self.brain.db.rows(
+            "SELECT * FROM activity WHERE action = 'not_person' AND undone = 0 AND at > ?",
+            (now() - 90 * 86400,),
+        ):
+            before = json.loads(a["before"] or "{}")
+            link = before.get("link") or {}
+            if not before.get("from_directory") or not link.get("contact_id"):
+                continue
+            c = await self.contact(link["contact_id"], a["owner"])
+            if c is None:
+                continue
+            with acting_for(a["owner"]):
+                before["from_directory"] = None
+                self.brain.db.update("activity", a["id"], {"before": json.dumps(before)})
+                self.brain.undo(a["id"])
+            back += 1
+        return back
 
     def merged_there(self, owner: str, e: dict, c: dict) -> bool:
         """Directory merged this person's contact into another person's: they're one person,

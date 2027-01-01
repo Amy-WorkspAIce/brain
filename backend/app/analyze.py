@@ -35,9 +35,15 @@ remembering about their work and life: people, projects, organizations, places, 
 decisions, facts, preferences and how-tos, and how they relate.
 
 Answer with JSON only:
-{"entries": [{"title": "...", "kind": "person|project|organization|place|event|decision|fact|preference|howto|topic|thing", "details": "one or two sentences"}],
+{"entries": [{"title": "...", "kind": "person|character|project|organization|place|event|decision|fact|preference|howto|topic|thing", "details": "one or two sentences"}],
  "links": [{"from": "<entry title>", "to": "<entry title>", "type": "works_on|works_at|manages|member_of|leads|part_of|depends_on|decided_in|located_in|knows|family_of|related", "details": ""}],
  "questions": [{"text": "...", "about": "<entry title, or me>", "topic": "one or two words", "why": "what the answer would add", "weight": 1}]}
+
+People: "person" is only a real human the text names as a real person. Fictional characters
+(in a story, a game, a design) are "character"; milestones and versions ("M3"), code names,
+modules, functions, products, projects and bots are never people. Write names exactly as the
+text does: never guess or complete a surname, and never turn a username into a full name. The
+person whose document this is, {who}, is "me": call them "me", never by a name you made up.
 
 Rules: only what the text says or clearly implies; titles are names ("Sam Lee", "Website
 relaunch"), not sentences; at most 15 entries and 15 links; skip trivia, secrets, passwords and
@@ -155,12 +161,14 @@ class Analyzer:
         resp.raise_for_status()
         return str(resp.json().get("text") or "")
 
-    async def extract(self, name: str, text: str) -> dict:
+    async def extract(self, name: str, text: str, owner: str = OWNER) -> dict:
         model = await self.pick_model()
+        user = self.brain.username_of(owner)
+        who = f"{self.brain.self_name(owner)} (username {user})" if user else "the owner"
         reply = await self.ai.complete(
             model,
             [
-                {"role": "system", "content": PROMPT},
+                {"role": "system", "content": PROMPT.replace("{who}", who)},
                 {"role": "user", "content": f"Title: {name}\n\n{text[:MAX_TEXT]}"},
             ],
             max_tokens=2500,
@@ -181,7 +189,7 @@ class Analyzer:
     def _apply(self, found: dict, source: dict, text: str = "", asks: bool = True) -> int:
         if not self.brain.settings().get("auto_analyze", True):
             return 0
-        added = self.brain.read_file(found, source)
+        added = self.brain.read_file(found, source, asks=asks)
         if not asks:
             return added
         for q in found["questions"][:3]:
@@ -307,7 +315,8 @@ class Analyzer:
                     if len(text.strip()) < 40:
                         log.info("Brain skipped %s %s: almost no text", app, item["id"])
                     else:
-                        found = await self.extract(item.get("name") or "", text)
+                        by = item.get("updated_by")
+                        found = await self.extract(item.get("name") or "", text, self.owner_for(by))
                         source = {
                             "app": app,
                             "id": item["id"],

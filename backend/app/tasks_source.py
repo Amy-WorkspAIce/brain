@@ -15,6 +15,7 @@ from collections import defaultdict
 
 import httpx
 
+from app import people
 from app.brain import OWNER, SHARED, Brain
 
 log = logging.getLogger(__name__)
@@ -55,11 +56,11 @@ class TasksReader:
     async def read(self) -> dict[str, tuple[list[dict], list]]:
         """What each brain should hold from Tasks: {owner: (entries, links)}."""
         try:
-            names = {
-                u["username"]: u.get("name") or u["username"] for u in await self.get("/api/users")
-            }
+            users = await self.get("/api/users")
+            names = {u["username"]: u.get("name") or u["username"] for u in users}
+            bots = {names[u["username"]] for u in users if u.get("role") == "bot"}
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
-            names = {}
+            names, bots = {}, set()
         brains: dict[str, tuple[list[dict], list]] = defaultdict(lambda: ([], []))
         work: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
         who_of: dict[str, str] = {}
@@ -75,23 +76,25 @@ class TasksReader:
                 for t in await self.get("/api/tasks", project=p["key"], limit=1000)
                 if not t.get("deleted_at")
             ]
-            entries, links, people = self.project(p, tasks, names)
+            entries, links, workers = self.project(p, tasks, names, bots)
             who_of |= {names.get(u, u): u for u in self.assignees(tasks)}
             for owner in readers:
                 brains[owner][0].extend(entries)
                 brains[owner][1].extend(links)
-                for person, lines in people.items():
+                for person, lines in workers.items():
                     work[owner][person].extend(lines)
-        for owner, people in work.items():
+        for owner, who in work.items():
             entries = brains[owner][0]
-            for person, lines in people.items():
+            for person, lines in who.items():
                 shown = lines[:PER_PERSON]
                 more = f" (+{len(lines) - len(shown)} more)" if len(lines) > len(shown) else ""
                 details = "Working on, in Tasks: " + "; ".join(shown) + more
                 you = (
                     person in who_of and owner != SHARED and self.brain_of(who_of[person]) == owner
                 )
-                entries.append({"title": person, "kind": "person", "details": details, "self": you})
+                kind = "bot" if person in bots or people.is_bot(person) else "person"
+                entries.append({"title": person, "kind": kind, "details": details,
+                                "self": you and kind == "person"})  # fmt: skip
         return dict(brains)
 
     @staticmethod
@@ -102,7 +105,9 @@ class TasksReader:
             if (t.get("assignee") or "").strip() not in ("", "me")
         }
 
-    def project(self, p: dict, tasks: list[dict], names: dict[str, str]):
+    def project(self, p: dict, tasks: list[dict], names: dict[str, str], bots=frozenset()):
+        """A project's entry, its epics, and who works on what in it. Bots and service
+        accounts are "bot" entries, not people (AMY-253)."""
         category = {s["id"]: s.get("category") for s in p.get("statuses") or []}
         status_name = {s["id"]: s.get("name") or s["id"] for s in p.get("statuses") or []}
         is_open = [
@@ -137,7 +142,8 @@ class TasksReader:
                 f"{t['key']} {t['title']} [{status_name.get(t['status'], t['status'])}]"
             )
         for person in people:
-            links.append(((person, "person"), (title, "project"), "works_on"))
+            kind = "bot" if person in bots or is_bot_name(person) else "person"
+            links.append(((person, kind), (title, "project"), "works_on"))
         return entries, links, people
 
     async def sync(self) -> dict:
@@ -165,6 +171,10 @@ class TasksReader:
             for k in ("added", "changed", "removed"):
                 totals[k] += result[k]
         return totals
+
+
+def is_bot_name(name: str) -> bool:
+    return people.is_bot(name)
 
 
 def is_list(p: dict) -> bool:

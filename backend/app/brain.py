@@ -20,7 +20,7 @@ from contextvars import ContextVar
 
 from amy_common.identity import Actor, current
 
-from app import asking
+from app import asking, people
 from app.db import Database, new_id, now
 
 OWNER = "@owner"
@@ -37,6 +37,8 @@ KINDS = (
     "howto",
     "topic",
     "thing",
+    "character",
+    "bot",
 )
 VISIBILITY = ("private", "public")
 SENSITIVE = re.compile(
@@ -79,6 +81,10 @@ QUESTION_STOP = set(
     "what who whom whose when where which why how does did do is are was were the and for with "
     "your you their them this that about have has from into any some".split()
 )
+
+
+def fold_title(text) -> str:
+    return " ".join(str(text or "").casefold().split())
 
 
 def words(text: str) -> set[str]:
@@ -527,6 +533,7 @@ class Brain:
         visibility: str = "private",
         source: dict | None = None,
         proposed: bool | None = None,
+        human: bool | None = None,
     ) -> dict:
         title = (title or "").strip()[:200]
         if not title:
@@ -546,6 +553,8 @@ class Brain:
             proposed = _for_amy.get() and self.settings(owner).get("ask_first", False)
         t = now()
         source = source or {}
+        if kind == "person" and human is None:
+            human = (source.get("app") or "") in people.HUMAN_SOURCES
         row = {
             "id": new_id(),
             "owner": owner,
@@ -560,6 +569,7 @@ class Brain:
             "created_by": self.by(),
             "created_at": t,
             "updated_at": t,
+            "human": int(bool(human)) if kind == "person" else None,
         }
         self.db.insert("entries", row)
         verb = "proposed" if proposed else "added"
@@ -580,6 +590,10 @@ class Brain:
             changes["title"] = title
         if fields.get("kind") is not None:
             changes["kind"] = kind_of(fields["kind"])
+            if changes["kind"] != "person":
+                changes["human"] = None
+            elif e["kind"] != "person":
+                changes["human"] = 0 if _for_amy.get() else 1
         if fields.get("details") is not None:
             changes["details"] = str(fields["details"]).strip()[:20000]
         if fields.get("visibility") is not None:
@@ -849,6 +863,7 @@ class Brain:
                     "created_by": source.get("label") or app,
                     "created_at": t,
                     "updated_at": t,
+                    "human": 1 if kind == "person" else None,
                 }
                 self.db.insert("entries", e)
                 existing[key] = e
@@ -1012,7 +1027,14 @@ class Brain:
             if clean is None:
                 continue
             title, kind, details = clean
-            if kind == "person" and self.is_self_ref(title):
+            if kind == "person" and people.is_bot(title):
+                kind = "bot"
+            elif kind == "person" and not people.looks_like_name(title):
+                kind = "thing"
+            if kind == "person" and (
+                self.is_self_ref(title)
+                or people.may_be(title, self.username_of(self.me()), self.self_name(self.me()))
+            ):
                 you = self.self_entry()
                 if not details or you is None or details in you["details"]:
                     continue
@@ -1190,9 +1212,11 @@ class Brain:
              text, now()),
         )  # fmt: skip
 
-    def read_file(self, found: dict, source: dict) -> int:
+    def read_file(self, found: dict, source: dict, asks: bool = True) -> int:
         """Apply what was read in one file (``source``: app, id, label, open) to this person's
-        brain, replacing what the same file said last time (AMY-149). Returns entries added."""
+        brain, replacing what the same file said last time (AMY-149). Returns entries added.
+        A name the file calls a person only adds to someone already known (or to You); a new
+        one is a question instead, asked only when ``asks`` (AMY-253)."""
         app, item = source["app"], str(source["id"])
         me = self.me()
         before = {
@@ -1206,12 +1230,26 @@ class Brain:
         added = 0
         touched: set[str] = set()
         titles: set[str] = set()
+        called: dict[str, str] = {}
         for item_found in found.get("entries", [])[:15]:
             title = str(item_found.get("title") or "").strip()[:200]
             details = str(item_found.get("details") or "").strip()[:2000]
             if not title or SENSITIVE.search(f"{title} {details}"):
                 continue
             kind = kind_of(item_found.get("kind"))
+            if kind == "person":
+                verdict, known = self.person_named(me, title)
+                if verdict == "ask" and asks:
+                    self.ask_if_person(me, title, details, source)
+                if known is None:
+                    continue
+                called[title.lower()] = known["title"]
+                if known.get("self_of"):
+                    self.record_source(known["id"], source, "")
+                    touched.add(known["id"])
+                    titles.add(known["title"].lower())
+                    continue
+                title = known["title"]
             same = self.find_same(me, title, kind)
             try:
                 if same is None:
@@ -1228,7 +1266,7 @@ class Brain:
                     else:
                         new = text
                     if new != text:
-                        self.update(same["id"], {"details": new})
+                        self.update(same["id"], {"details": new}, adopt=False)
             except BrainError:
                 continue
             self.record_source(entry["id"], source, details)
@@ -1262,6 +1300,8 @@ class Brain:
         kept: set[str] = set()
         for lk in found.get("links", [])[:15]:
             a, b = str(lk.get("from") or ""), str(lk.get("to") or "")
+            a = called.get(a.strip().lower(), a)
+            b = called.get(b.strip().lower(), b)
             if a.strip().lower() not in titles and b.strip().lower() not in titles:
                 continue
             try:
@@ -1278,6 +1318,177 @@ class Brain:
             if lk["id"] not in kept:
                 self.db.delete("links", lk["id"])
         return added
+
+    def username_of(self, owner: str) -> str:
+        return (self.owner_name() or "") if owner == OWNER else owner
+
+    def person_named(self, owner: str, title: str) -> tuple[str, dict | None]:
+        """What a name a document calls a person is, for this brain (AMY-253): "self" (the
+        owner, or a guess at their name), "known" (someone already in it), "ask" (a new name:
+        ask whether they're a real person) or "drop" (no person at all: "M3", a bot, or a
+        name they said isn't a person)."""
+        if self.is_self_ref(title, owner) or people.may_be(
+            title, self.username_of(owner), self.self_name(owner)
+        ):
+            you = self.self_entry(owner)
+            return ("self", you) if you else ("drop", None)
+        if not people.looks_like_name(title) or people.is_bot(title):
+            return "drop", None
+        if self.db.one("SELECT 1 FROM not_people WHERE owner = ? AND name = ?", (owner, title)):
+            return "drop", None
+        same = self.find_same(owner, title, "person")
+        if same is not None:
+            return "known", same
+        return "ask", None
+
+    def ask_if_person(self, owner: str, title: str, details: str, source: dict) -> dict | None:
+        """Ask whether a name read in a document is a real person the owner knows; a yes
+        adds them (with what the document said), a no keeps Brain from asking again."""
+        label = source.get("label") or "A document"
+        return self.ask(
+            f"Is {title} a real person you know?",
+            "people",
+            why=f"{label} mentions {title}. Only real people go in your brain and Directory.",
+            owner=owner,
+            subject={"title": title, "kind": "person", "check": "person",
+                     "details": details[:1000]},
+            source=source,
+        )  # fmt: skip
+
+    def not_a_person(
+        self, entry_id: str, kind: str | None = None, from_directory: str | None = None
+    ) -> dict:
+        """Someone or something that isn't a person at all (a character, a code name, a
+        milestone): it becomes ``kind`` (character, thing, topic, project...), or is forgotten
+        when ``kind`` is None; Brain takes out the Directory contact it added for it, and won't
+        take that name for a person again. One undo puts it all back."""
+        e = self.entry(entry_id, edit=True)
+        if e.get("self_of"):
+            raise BrainError("This is you. Merge a wrong name into you instead.")
+        if e["kind"] != "person":
+            raise BrainError("It isn't a person entry.")
+        new_kind = kind_of(kind) if kind else None
+        if new_kind == "person" or (new_kind and new_kind not in KINDS):
+            raise BrainError(f"Make it one of {', '.join(k for k in KINDS if k != 'person')}.")
+        link = self.db.one("SELECT * FROM contact_links WHERE entry_id = ?", (entry_id,))
+        added = self.db.one(
+            "SELECT * FROM activity WHERE item_id = ? AND action = 'contact_added' AND undone = 0 "
+            "ORDER BY at DESC LIMIT 1",
+            (entry_id,),
+        )
+        contact_id = json.loads(added["after"] or "{}").get("contact_id") if added else None
+        todo = None
+        if contact_id and not from_directory:
+            todo = new_id()
+            self.db.insert(
+                "directory_todo",
+                {"id": todo, "owner": e["owner"], "action": "delete", "contact_id": contact_id,
+                 "at": now(), "payload": json.dumps({"not_person": True}),
+                 "brain_activity": None, "status": "pending", "result": None},
+            )  # fmt: skip
+            self.db.update("activity", added["id"], {"undone": 1})
+        self.db.run("DELETE FROM contact_links WHERE entry_id = ?", (entry_id,))
+        self.db.run(
+            "INSERT OR IGNORE INTO not_people (owner, name, at) VALUES (?, ?, ?)",
+            (e["owner"], e["title"], now()),
+        )
+        links = self.db.rows(
+            "SELECT * FROM links WHERE from_id = ? OR to_id = ?", (entry_id, entry_id)
+        )
+        sources = self.db.rows("SELECT * FROM entry_sources WHERE entry_id = ?", (entry_id,))
+        if new_kind:
+            self.db.update(
+                "entries", entry_id, {"kind": new_kind, "human": None, "updated_at": now()}
+            )
+            what = f"“{e['title']}” isn't a person: now a {new_kind}"
+        else:
+            self.db.delete("entries", entry_id)
+            what = f"“{e['title']}” isn't a person: forgot it"
+        self.log(
+            e["owner"], "not_person", "entry", entry_id, what,
+            before={"entry": e, "link": link, "links": links, "sources": sources,
+                    "contact_activity": added["id"] if added else None, "todo": todo,
+                    "from_directory": from_directory},
+        )  # fmt: skip
+        return {"entry": self.shown(self.db.entry(entry_id)) if new_kind else None}
+
+    def _undo_not_person(self, before: dict) -> None:
+        e = before["entry"]
+        if self.db.entry(e["id"]):
+            self.db.update("entries", e["id"], {k: v for k, v in e.items() if k != "id"})
+        else:
+            self.db.insert("entries", e)
+            self._restore_around(before)
+        self.db.run("DELETE FROM not_people WHERE owner = ? AND name = ?", (e["owner"], e["title"]))
+        todo = self.db.one("SELECT * FROM directory_todo WHERE id = ?", (before.get("todo") or "",))
+        if todo is not None and (todo["status"] or "pending") == "pending":
+            self.db.run("DELETE FROM directory_todo WHERE id = ?", (todo["id"],))
+        elif todo is not None and todo["status"] == "done" and todo["result"]:
+            self.to_directory(e["owner"], "undo", todo["contact_id"], {"activity": todo["result"]})
+            self.db.run("UPDATE directory_todo SET status = 'undone' WHERE id = ?", (todo["id"],))
+        if before.get("from_directory") and before.get("link"):
+            self.to_directory(
+                e["owner"], "undo", before["link"]["contact_id"],
+                {"activity": before["from_directory"]},
+            )  # fmt: skip
+        if before.get("contact_activity"):
+            self.db.update("activity", before["contact_activity"], {"undone": 0})
+        link = before.get("link")
+        if link and not self.db.one(
+            "SELECT 1 FROM contact_links WHERE entry_id = ?", (link["entry_id"],)
+        ):
+            self.db.insert("contact_links", link)
+
+    def real_person(self, entry_id: str) -> dict:
+        """Someone Brain only read about is a real person the owner knows: they can go to
+        Directory now. Undoable."""
+        e = self.entry(entry_id, edit=True)
+        if e["kind"] != "person":
+            raise BrainError("Only a person entry can be a real person.")
+        if e.get("human"):
+            return self.shown(e)
+        self.db.update("entries", entry_id, {"human": 1, "updated_at": now()})
+        self.db.run("DELETE FROM not_people WHERE owner = ? AND name = ?", (e["owner"], e["title"]))
+        after = self.db.entry(entry_id)
+        self.log(
+            e["owner"], "changed", "entry", entry_id, f"“{e['title']}” is a real person",
+            before=e, after=after,
+        )  # fmt: skip
+        return self.shown(after)
+
+    def review_people(self) -> list[dict]:
+        """People in this brain that may not be people (AMY-253), each with why and what
+        Brain suggests: "you" (a guess at the owner's own name: merge into You), "bot" (an
+        account, not a person), "not_person" (not a name at all) or "unconfirmed" (only read
+        in a document: is this a real person?). Changes nothing."""
+        me = self.me()
+        you = self.self_entry(me) if me != SHARED else None
+        user, own = self.username_of(me), self.self_name(me)
+        out = []
+        for e in self.db.rows(
+            "SELECT * FROM entries WHERE owner = ? AND kind = 'person' AND status = 'active' "
+            "AND self_of IS NULL ORDER BY title COLLATE NOCASE",
+            (me,),
+        ):
+            guessed = not e.get("human")
+            if people.may_be(e["title"], user, own, loose=guessed):
+                why, suggest = f"looks like a guess at your own name ({own})", "you"
+            elif people.is_bot(e["title"]):
+                why, suggest = "a bot or service account, not a person", "bot"
+            elif not people.looks_like_name(e["title"]):
+                why, suggest = "doesn't look like a person's name", "not_person"
+            elif guessed:
+                label = e.get("source_label") or "a document"
+                why, suggest = f"only read about in {label}", "unconfirmed"
+            else:
+                continue
+            contact = self.db.one(
+                "SELECT contact_id FROM contact_links WHERE entry_id = ?", (e["id"],)
+            )
+            out.append({"id": e["id"], "title": e["title"], "why": why, "suggest": suggest,
+                        "source": e.get("source_label") or "", "in_directory": bool(contact),
+                        "you": you["id"] if you and suggest == "you" else None})  # fmt: skip
+        return out
 
     def mark_gone(self, app: str, item_id: str) -> int:
         """A file is no longer there: flag what it contributed. Returns rows flagged."""
@@ -1301,9 +1512,19 @@ class Brain:
             (now(), app, item_id),
         )
 
-    def merge(self, merged_id: str, keep_id: str) -> dict:
+    def merge(
+        self,
+        merged_id: str,
+        keep_id: str,
+        also_called: bool | None = None,
+        keep_details: bool = True,
+    ) -> dict:
         """Fold ``merged_id`` into ``keep_id`` (AMY-150): details combined, links and
-        questions moved over, duplicates and self-links dropped. Undoable from Activity."""
+        questions moved over, duplicates and self-links dropped. Undoable from Activity.
+        ``also_called`` notes the merged name ("Also called …"); by default it isn't for a
+        name Brain only guessed (a person never confirmed), so made-up names don't stick.
+        ``keep_details`` False drops what the merged entry said (made-up facts) and keeps
+        only its links and sources."""
         if merged_id == keep_id:
             raise BrainError("Pick another entry to merge into.")
         gone, keep = self.entry(merged_id, edit=True), self.entry(keep_id, edit=True)
@@ -1341,16 +1562,20 @@ class Brain:
                 (keep_id, src["app"], src["item_id"], src["label"], src["open"], src["text"],
                  src["read_at"], src["gone"], src["checked_at"]),
             )  # fmt: skip
-        extra = gone["details"].strip()
+        extra = gone["details"].strip() if keep_details else ""
         details = keep["details"]
         if extra and extra not in details:
             details = tidy(f"{details}\n\n{extra}")
+        if also_called is None:
+            also_called = not (gone["kind"] == "person" and not gone.get("human"))
         aka = f"Also called {gone['title']}."
-        if gone["title"].lower() != keep["title"].lower() and aka not in details:
+        if also_called and gone["title"].lower() != keep["title"].lower() and aka not in details:
             details = tidy(f"{details}\n\n{aka}")
         contacts, contact_note = self._merge_contacts(gone, keep)
         moved_self = bool(gone.get("self_of")) and not keep.get("self_of")
         fields = {"details": details[:20000], "updated_at": now()}
+        if keep["kind"] == "person" and gone.get("human") and not keep.get("human"):
+            fields["human"] = 1
         self.db.update(
             "entries", keep_id, fields | ({"self_of": gone["self_of"]} if moved_self else {})
         )
@@ -1388,6 +1613,15 @@ class Brain:
             self.to_directory(
                 keep["owner"], "merge", op["from"], {"into": op["into"]}, brain_activity=activity_id
             )
+        drop = contacts.get("drop")
+        if drop:
+            self.db.insert(
+                "directory_todo",
+                {"id": new_id(), "owner": keep["owner"], "action": "delete",
+                 "contact_id": drop["contact_id"], "at": now(),
+                 "payload": json.dumps({"not_person": True}), "brain_activity": activity_id,
+                 "status": "pending", "result": None},
+            )  # fmt: skip
         return self.detail(keep_id)
 
     def _merge_contacts(self, gone: dict, keep: dict) -> tuple[dict, str]:
@@ -1404,6 +1638,14 @@ class Brain:
         out = {"gone": g, "keep": k}
         if g is None:
             return out, ""
+        made = self.db.one(
+            "SELECT * FROM activity WHERE item_id = ? AND action = 'contact_added' AND undone = 0",
+            (gone["id"],),
+        )
+        if made is not None and not gone.get("human") and gone["kind"] == "person":
+            self.db.update("activity", made["id"], {"undone": 1})
+            out["drop"] = {"contact_id": g["contact_id"], "activity": made["id"]}
+            return out, " (and took out the contact Brain had added for it)"
         if k is None:
             self.db.run(
                 "UPDATE contact_links SET entry_id = ? WHERE entry_id = ?", (keep["id"], gone["id"])
@@ -1460,6 +1702,18 @@ class Brain:
                 )
         if not activity_id:
             return
+        if contacts.get("drop"):
+            self.db.update("activity", contacts["drop"]["activity"], {"undone": 0})
+            gone_todo = self.db.one(
+                "SELECT * FROM directory_todo WHERE brain_activity = ? AND action = 'delete'",
+                (activity_id,),
+            )
+            if gone_todo and (gone_todo["status"] or "pending") == "pending":
+                self.db.run("DELETE FROM directory_todo WHERE id = ?", (gone_todo["id"],))
+            elif gone_todo and gone_todo["status"] == "done" and gone_todo["result"]:
+                self.to_directory(owner, "undo", gone_todo["contact_id"],
+                                  {"activity": gone_todo["result"]})  # fmt: skip
+            return
         op = self.db.one(
             "SELECT * FROM directory_todo WHERE brain_activity = ? AND action = 'merge'",
             (activity_id,),
@@ -1507,14 +1761,30 @@ class Brain:
                     ta, tb = a["title"].lower(), b["title"].lower()
                     if ta in tb or tb in ta or a["words"] == b["words"]:
                         pairs[key] = (a, b)
+        you = self.self_entry(me) if me != SHARED else None
+        if you is not None:
+            user, own = self.username_of(me), self.self_name(me)
+            for r in self.db.rows(
+                "SELECT id, owner, kind, title, human FROM entries WHERE owner = ? AND "
+                "kind = 'person' AND status = 'active' AND self_of IS NULL",
+                (me,),
+            ):
+                key = tuple(sorted((r["id"], you["id"])))
+                if key in dismissed or key in pairs:
+                    continue
+                if people.may_be(r["title"], user, own, loose=not r.get("human")):
+                    pairs[key] = (you, r)
         out = []
         for a, b in list(pairs.values())[:limit]:
-            out.append(
-                {
-                    "a": {"id": a["id"], "title": a["title"], "kind": a["kind"]},
-                    "b": {"id": b["id"], "title": b["title"], "kind": b["kind"]},
-                }
-            )
+            item = {
+                "a": {"id": a["id"], "title": a["title"], "kind": a["kind"]},
+                "b": {"id": b["id"], "title": b["title"], "kind": b["kind"]},
+            }
+            if you is not None and you["id"] in (a["id"], b["id"]):
+                item["why"] = "may be you"
+                item["a"]["you"] = a["id"] == you["id"]
+                item["b"]["you"] = b["id"] == you["id"]
+            out.append(item)
         return out
 
     def not_duplicate(self, a_id: str, b_id: str) -> None:
@@ -1731,6 +2001,12 @@ class Brain:
             self._restore_around(before)
         elif a["action"] == "merged":
             self._undo_merge(before, a["id"])
+        elif a["action"] == "not_person":
+            self._undo_not_person(before)
+        elif a["action"] == "not_person_name":
+            self.db.run(
+                "DELETE FROM not_people WHERE owner = ? AND name = ?", (a["owner"], before["name"])
+            )
         elif a["action"] == "tidied":
             self._reopen(before)
         elif a["action"] == "contact_added":
@@ -1848,10 +2124,19 @@ class Brain:
             return "directory"
         if source_text and asking.answered_in(text, source_text):
             return "in_source"
+        check = (subject or {}).get("check")
         for q in self.db.rows(
-            "SELECT id, text, about, topic, status FROM questions WHERE owner = ?", (owner,)
+            "SELECT id, text, about, topic, status, subject FROM questions WHERE owner = ?",
+            (owner,),
         ):
             if q["id"] == skip:
+                continue
+            if check:
+                other = json.loads(q["subject"]) if q["subject"] else {}
+                if other.get("check") == check and fold_title(other.get("title")) == fold_title(
+                    (subject or {}).get("title")
+                ):
+                    return "duplicate"
                 continue
             if asking.similar(q["text"], text):
                 return "duplicate"
@@ -1859,13 +2144,20 @@ class Brain:
                 return "duplicate"
         if budget:
             open_rows = self.db.rows(
-                "SELECT source FROM questions WHERE owner = ? AND status = 'open'", (owner,)
+                "SELECT source, subject FROM questions WHERE owner = ? AND status = 'open'",
+                (owner,),
             )
             if len(open_rows) >= asking.MAX_OPEN:
                 return "budget"
-            if source:
+            if source and not check:
                 key = source_key(source)
-                same = [r for r in open_rows if r["source"] and source_key(r["source"]) == key]
+                same = [
+                    r
+                    for r in open_rows
+                    if r["source"]
+                    and source_key(r["source"]) == key
+                    and '"check"' not in (r["subject"] or "")
+                ]
                 if len(same) >= asking.PER_SOURCE:
                     return "budget"
         return None
@@ -1991,7 +2283,10 @@ class Brain:
 
     def _answer_subject(self, q: dict, subject: dict, answer: str) -> dict:
         """An answer about someone or something in your life: it goes into their entry (made
-        if needed), linked to you."""
+        if needed), linked to you. "Is X a real person you know?" (AMY-253): yes adds them as
+        a real person with what the document said; no keeps Brain from asking again."""
+        if subject.get("check") == "person":
+            return self._answer_person(q, subject, answer)
         note = f"{q['text']}\n{answer}"
         kind = kind_of(subject.get("kind"))
         e = self.find_same(self.me(), str(subject["title"]), kind)
@@ -2006,6 +2301,29 @@ class Brain:
                 self.link(*ends, str(subject["link"]))
             except BrainError:
                 pass
+        return {"answered": True, "entry": e["id"]}
+
+    def _answer_person(self, q: dict, subject: dict, answer: str) -> dict:
+        title = str(subject["title"])
+        yes = people.said_yes(answer)
+        if yes is False:
+            self.db.run(
+                "INSERT OR IGNORE INTO not_people (owner, name, at) VALUES (?, ?, ?)",
+                (self.me(), title, now()),
+            )
+            self.log(self.me(), "not_person_name", "question", q["id"],
+                     f"“{title}” isn't a person", before={"name": title})  # fmt: skip
+            return {"answered": True, "entry": None, "not_person": True}
+        extra = "" if yes else answer
+        details = tidy("\n\n".join(x for x in (str(subject.get("details") or ""), extra) if x))
+        e = self.find_same(self.me(), title, "person")
+        if e is None:
+            source = json.loads(q["source"]) if q.get("source") else None
+            e = self.add(title, "person", details, source=source, proposed=False, human=True)
+            if source:
+                self.record_source(e["id"], source, str(subject.get("details") or ""))
+        else:
+            e = self.real_person(e["id"])
         return {"answered": True, "entry": e["id"]}
 
     def gaps(self, owner: str) -> list[dict]:

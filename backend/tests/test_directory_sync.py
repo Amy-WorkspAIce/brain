@@ -25,6 +25,7 @@ class FullDirectory(FakeDirectory):
         self.relations: dict[str, list[dict]] = {}
         self.merged: dict[str, str] = {}
         self.undo_log: dict[str, dict] = {}
+        self.removed: dict[str, dict] = {}
         self.n = 0
 
     def next_id(self, prefix: str) -> str:
@@ -62,6 +63,12 @@ class FullDirectory(FakeDirectory):
             self.books[who] = saved["book"]
             self.relations[who] = saved["relations"]
             return httpx.Response(204)
+        if path == "/api/contacts/removed":
+            self.calls.append((req.method, path, who))
+            wanted = req.url.params.get("ids", "").split(",")
+            return httpx.Response(
+                200, json={"removed": {i: self.removed[i] for i in wanted if i in self.removed}}
+            )
         if path.startswith("/api/contacts/") and req.method == "PATCH":
             self.calls.append((req.method, path, who))
             c = next(c for c in book if c["id"] == path.split("/")[3])

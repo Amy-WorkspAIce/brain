@@ -5,6 +5,10 @@ again replaces its own part and a deleted file can be noticed. ``entry_vectors``
 embedding per entry for search by meaning.
 
 ``entries.self_of`` marks the one entry in each brain that is its owner ("You").
+``entries.human`` says whether a person entry is someone known to be a real person (1: they
+added them, told Amy about them, answered yes, or Tasks knows them as a member) or only a name
+Brain read in a document (0), which never goes to Directory (AMY-253). ``not_people`` keeps
+names someone said aren't people, so Brain doesn't take them for people again.
 ``source_aliases`` remembers entries a source (Tasks) wrote that someone merged into another
 entry, so the next sync uses the kept entry instead of making the merged one again.
 
@@ -197,6 +201,12 @@ CREATE TABLE IF NOT EXISTS talks (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS talks_by_ref ON talks(owner, kind, ref, status);
+CREATE TABLE IF NOT EXISTS not_people (
+    owner TEXT NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    at REAL NOT NULL,
+    PRIMARY KEY (owner, name)
+);
 CREATE TABLE IF NOT EXISTS entry_vectors (
     entry_id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
     model TEXT NOT NULL,
@@ -281,6 +291,15 @@ class Database:
                 have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
                 if column not in have:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+            have = {r[1] for r in db.execute("PRAGMA table_info(entries)")}
+            if "human" not in have:
+                db.execute("ALTER TABLE entries ADD COLUMN human INTEGER")
+                db.execute(
+                    "UPDATE entries SET human = CASE WHEN created_by = 'amy' AND ("
+                    "EXISTS (SELECT 1 FROM entry_sources s WHERE s.entry_id = entries.id) OR "
+                    "coalesce(source_app, '') NOT IN ('', 'ai-platform', 'brain')) THEN 0 "
+                    "ELSE 1 END WHERE kind = 'person'"
+                )
 
     @contextmanager
     def connect(self):

@@ -164,12 +164,27 @@ def tools(brain: Brain, meaning=None) -> list[McpTool]:
 
     def merge_entries(args: dict) -> str:
         gone = brain.resolve(str(args.get("merge") or ""))
-        keep = brain.resolve(str(args.get("into") or ""))
+        into = str(args.get("into") or "")
+        you = brain.self_entry(brain.me()) if into.lower() in ("me", "you") else None
+        keep = you or brain.resolve(into)
         brain.merge(gone["id"], keep["id"])
         return (
             f"Merged {gone['title']} into {keep['title']}: details, links and questions moved "
             "over (they can undo it in Brain's Activity)."
         )
+
+    def not_a_person(args: dict) -> str:
+        e = brain.resolve(str(args.get("entry") or ""))
+        kind = args.get("kind") or None
+        brain.not_a_person(e["id"], kind)
+        then = f"it's a {kind} now" if kind else "Brain forgot it"
+        return f"{e['title']} isn't a person: {then} (they can undo it in Brain's Activity)."
+
+    def review_people(args: dict) -> str:
+        found = brain.review_people()
+        if not found:
+            return "Every person in Brain looks like a real person."
+        return "\n".join(f"- {r['title']}: {r['why']} (suggest: {r['suggest']})" for r in found)
 
     def ask_question(args: dict) -> str:
         about = brain.about_ref(str(args.get("about") or ""))
@@ -272,9 +287,50 @@ def tools(brain: Brain, meaning=None) -> list[McpTool]:
             "the other: details are combined, links and questions move over. Only when the "
             "person agrees they're the same.",
             run(merge_entries),
-            {"merge": ENTRY, "into": {"type": "string", "description": "The entry to keep"}},
+            {
+                "merge": ENTRY,
+                "into": {
+                    "type": "string",
+                    "description": 'The entry to keep, or "me" for the person themselves',
+                },
+            },
             ["merge", "into"],
             destructive=True,
+        ),
+        McpTool(
+            "not_a_person",
+            "Mark as not a person",
+            "When a person entry isn't a real person (a fictional character, a milestone like "
+            "'M3', a code name, a product): make it another kind, or forget it with no kind. "
+            "Its Directory contact goes too. Only when the person agrees.",
+            run(not_a_person),
+            {
+                "entry": ENTRY,
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "character",
+                        "bot",
+                        "thing",
+                        "topic",
+                        "project",
+                        "organization",
+                        "event",
+                        "place",
+                    ],
+                },
+            },
+            ["entry"],
+            destructive=True,
+        ),
+        McpTool(
+            "review_people",
+            "People that may not be people",
+            "List person entries that may not be real people, or may be the person themselves "
+            "under a made-up name, with what to do. Changes nothing.",
+            run(review_people),
+            {},
+            [],
         ),
         McpTool(
             "ask_question",

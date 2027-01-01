@@ -204,5 +204,5 @@ def test_a_bots_document_teaches_brain_but_asks_nothing(wired, monkeypatch):  # 
     sam = person(client, "sam")
     assert analyzer.asks("sam")
     asyncio.run(analyzer.round())
-    texts = [q["text"] for q in client.get("/api/questions", headers=sam).json()["questions"]]
-    assert texts == ["Who designs the new site?"]
+    texts = {q["text"] for q in client.get("/api/questions", headers=sam).json()["questions"]}
+    assert texts == {"Who designs the new site?", "Is Sam Lee a real person you know?"}

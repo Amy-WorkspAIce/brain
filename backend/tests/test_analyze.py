@@ -107,14 +107,18 @@ def test_analysis_fills_the_editors_brain(wired, monkeypatch):
     monkeypatch.setattr(AIClient, "complete", complete)
     sam = person(client, "sam")
     status = asyncio.run(client.app.state.analyzer.round())
-    assert status["read"] == 2 and status["added"] == 2 and status["error"] is None
+    assert status["read"] == 2 and status["added"] == 1 and status["error"] is None
     got = client.get("/api/entries", headers=sam).json()
-    assert {e["title"] for e in got} == {"Website relaunch", "Sam Lee"}
+    assert {e["title"] for e in got} == {"Website relaunch"}
     assert all(e["source_app"] == "docs" and e["visibility"] == "private" for e in got)
-    assert len(client.get("/api/graph", headers=sam).json()["links"]) == 1
-    assert [q["text"] for q in client.get("/api/questions", headers=sam).json()["questions"]] == [
-        "Who designs the new site?"
-    ]
+    asked = {q["text"]: q for q in client.get("/api/questions", headers=sam).json()["questions"]}
+    assert set(asked) == {"Who designs the new site?", "Is Sam Lee a real person you know?"}
+    client.post(f"/api/questions/{asked['Is Sam Lee a real person you know?']['id']}/answer",
+                headers=sam, json={"answer": "Yes"})  # fmt: skip
+    sam_lee = next(
+        e for e in client.get("/api/entries", headers=sam).json() if e["title"] == "Sam Lee"
+    )
+    assert sam_lee["kind"] == "person" and sam_lee["human"]
     before = len(calls)
     again = asyncio.run(client.app.state.analyzer.round())
     assert again["read"] == 0 and not any("/chat/completions" in c for c in calls[before:])

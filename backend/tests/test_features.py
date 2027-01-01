@@ -89,6 +89,7 @@ def entry(client, headers, title: str) -> dict:
 
 def test_a_file_read_again_replaces_what_it_said(client):
     sam = person(client, "sam")
+    client.post("/api/entries", headers=sam, json={"title": "Sam Lee", "kind": "person"})
     read(client, "sam", {
         "entries": [{"title": "Website relaunch", "kind": "project", "details": "Due in March."},
                     {"title": "Sam Lee", "kind": "person", "details": "Leads the relaunch."}],
@@ -107,7 +108,7 @@ def test_a_file_read_again_replaces_what_it_said(client):
     project = entry(client, sam, "Website relaunch")
     assert project["details"] == "Due in April.\n\nBudget is set by Kim."
     assert project["links"] == []
-    assert entry(client, sam, "Sam Lee") == {}
+    assert entry(client, sam, "Sam Lee")["created_by"] == "sam"
 
 
 def test_a_deleted_file_flags_its_entries(client, world):

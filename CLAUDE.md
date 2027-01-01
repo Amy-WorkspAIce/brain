@@ -20,6 +20,13 @@ plus shared knowledge (card AMY-124 in the AMY backlog).
   read, and `analyze.check_gone` marks deleted files. Search by meaning is `app/meaning.py`
   (AI Platform `/v1/embeddings`, vectors in `entry_vectors`); everything must still work by
   words when no embedding model is installed.
+- **Only real humans are people** (AMY-253, ADR-0022): the rules are `app/people.py`. A person
+  entry's `human` is 1 only when someone said they're real (added them, told Amy, answered
+  yes) or an app that knows accounts keeps them; names read in documents go through
+  `Brain.person_named` and become questions, never people. Only `human` people go to
+  Directory (`DirectoryReader.wanted`). Brain is the source of truth about people; Directory
+  stores their names in parts and contact details, and Brain reads and writes them there
+  rather than keeping a copy.
 - The map lays out in a Web Worker (`frontend/src/layout.worker.ts`, logic in `layout.ts`).
   `backend/tests/seed_big.py <data_dir> 1000` makes a big brain to check it with.
 - Every change is logged in `activity` with before/after so it can be undone; keep that true

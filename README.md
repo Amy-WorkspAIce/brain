@@ -95,6 +95,24 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   unless you press **Add to Directory** on their entry; **Not a contact** unlinks someone and stops
   it. Undo in Activity takes the contact out again, and a contact you delete in Directory isn't
   added back.
+- **Only real people are people** (v0.14, AMY-253): a name Brain reads in a document is never a
+  person on its own. Milestones, versions and code words ("M3", "post()") aren't people at all;
+  fictional characters are **character** entries and bots and service accounts (Tasks' bot
+  accounts, "Claude-…") are **bot** entries; a name that looks like a guess at your own ("Alex J.
+  Van" for alexjvan) adds to You; and any other new name is a question, "Is Pip a real person
+  you know?": yes adds them, no keeps Brain from asking again. Brain never makes up surnames or
+  turns a username into a full name. Only people known to be real (you added them, told Amy, or
+  said yes) go to Directory.
+- **People to check** on the Entries page lists people that may not be real, or may be you, with
+  **It's me: merge into You**, **It's a bot**, **Not a person** and **A real person**
+  (`GET /api/people/review` is the same list, and changes nothing). Each entry has **Not a
+  person…** (it becomes a character, bot, thing, project or organization, or is forgotten, and
+  the contact Brain added for it leaves Directory) and **Mark as a duplicate of…** (any entry, or
+  You; untick "Keep what it says" when its details were made up). Removing a contact in Directory
+  as **Not a person** reaches Brain too, and undo in either app undoes both.
+- **Names in parts** (v0.14): a person's first, middle and last name, prefix, suffix and how to
+  say them show on their entry and can be changed there; they're kept on their Directory
+  contact, which is Brain's store for names and contact details (ADR-0022).
 - **Talk it through with Amy** (v0.9, AMY-203/204/205): answer a question in your own words and
   Amy asks back when it's unclear ("what do you want to know?" gets a follow-up, not an entry),
   lets it go when you say you don't know, and otherwise shows what she'll save before she saves
@@ -110,7 +128,8 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   reply, the AI Platform asks Brain what relates to the message (`/api/recall`). After it,
   Amy's learnings go to `/api/learn`. Each person's old memories are moved in once.
 - **Amy's tools (MCP)** at `/mcp`: `search_brain`, `read_entry`, `remember`, `link_entries`,
-  `update_entry`, `forget_entry`, `ask_question`. With accounts, Amy works as the person she's
+  `update_entry`, `forget_entry`, `merge_entries` (into "me" too), `not_a_person`,
+  `review_people`, `ask_question`. With accounts, Amy works as the person she's
   helping (a hub access token), so she sees what they'd see.
 - Accounts from the hub (signed in from Home), service accounts with `brain:read` and
   `brain:write` scopes, backups. A service account the hub sends without scopes may do nothing
@@ -146,6 +165,10 @@ All routes need `Authorization: Bearer <key or session>`.
 | GET, POST | `/api/talks?kind=question\|entry&ref=…`, `/api/talks` | The open talk about a question or entry; `{kind, ref, text}` says something to Amy → `{messages, proposal: {lines}, status}`. |
 | POST | `/api/talks/{id}/save`, `/drop` | Save what Amy proposed (→ `changes`), or stop without saving. |
 | POST, DELETE | `/api/entries/{id}/contact` | Add this person to Directory (or link the matching contact); not a contact: unlink and don't add again. |
+| PATCH | `/api/entries/{id}/contact` | `{names, name, name_auto}`: change the person's name parts on their Directory contact. |
+| POST | `/api/entries/{id}/merge` | `{into, keep_details, also_called}`: mark as a duplicate of `into` (an id, or "me"). |
+| POST | `/api/entries/{id}/not-a-person`, `/real-person` | `{kind}` (or none: forget it); confirm a person Brain only read about. |
+| GET | `/api/people/review` | People that may not be people, or may be you, with `why` and `suggest`. |
 | PUT | `/api/sources/muted` | `{kind: source\|entry, ref, muted}`: ask again about an entry or from a file. |
 | PUT | `/api/topics/muted` | `{topic, muted}`. |
 | POST | `/api/recall` | `{query, limit}` → `{entries, total, kinds, question}`: what Amy should know for a message (includes private shared knowledge, marked `background`). |

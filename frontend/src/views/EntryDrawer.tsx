@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { KINDS, when, type EntryDetail, type LinkedContact, type LinkType } from "../api";
+import { KINDS, NAME_LABELS, NAME_PARTS, when, type EntryDetail, type LinkedContact, type LinkType, type NameParts } from "../api";
 import type { Ctx } from "../App";
 import { Icon } from "@amy-workspaice/suite/icons";
 import { appName, openInApp } from "../openInApp";
@@ -162,7 +162,18 @@ export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClos
                   <Icon name="comment" /> Something wrong? Tell Amy
                 </button>
               ))}
-            {e.contact && <ContactCard ctx={ctx} entryId={e.id} name={e.contact.name} onOpen={(cid) => openSource("directory", `/c/${cid}`)} />}
+            {e.kind === "person" && e.can_edit && !e.you && !e.human && (
+              <div className="notice">
+                Brain only read about {e.title}{e.source_label ? ` in ${e.source_label}` : ""}. Only real people go to Directory.{" "}
+                <button className="secondary" onClick={() => api.realPerson(e.id).then(() => { touch(); return load(); }).catch(onError)}>
+                  <Icon name="check" /> A real person
+                </button>{" "}
+                <NotAPerson ctx={ctx} entry={e} onDone={() => { touch(); onClose(); }} />
+              </div>
+            )}
+            {e.contact && (
+              <ContactCard ctx={ctx} entryId={e.id} name={e.contact.name} canEdit={e.can_edit && e.mine} onOpen={(cid) => openSource("directory", `/c/${cid}`)} />
+            )}
             {e.kind === "person" && e.can_edit && !e.you && system?.directory && (
               <div className="row">
                 {e.contact ? (
@@ -269,12 +280,13 @@ export function EntryDrawer({ ctx, id, onClose }: { ctx: Ctx; id: string; onClos
                 <MergeForm ctx={ctx} entry={e} onCancel={() => setMerging(false)} />
               ) : (
                 <button className="secondary" onClick={() => setMerging(true)}>
-                  <Icon name="move" /> Merge into…
+                  <Icon name="move" /> Mark as a duplicate of…
                 </button>
               ))}
 
             {e.can_edit && (
               <div className="danger-zone">
+                {e.kind === "person" && !e.you && e.human ? <NotAPerson ctx={ctx} entry={e} onDone={() => { touch(); onClose(); }} /> : null}
                 <button
                   className="link danger"
                   onClick={() =>
@@ -453,7 +465,9 @@ function NewTypeForm({ ctx, onAdded }: { ctx: Ctx; onAdded: (t: LinkType) => voi
 function MergeForm({ ctx, entry, onCancel }: { ctx: Ctx; entry: EntryDetail; onCancel: () => void }) {
   const { api, onError, open, touch } = ctx;
   const [q, setQ] = useState("");
-  const [options, setOptions] = useState<{ id: string; title: string; kind: string }[]>([]);
+  const [options, setOptions] = useState<{ id: string; title: string; kind: string; you?: boolean }[]>([]);
+  const [keepDetails, setKeepDetails] = useState(true);
+  const person = entry.kind === "person" && !entry.you && !entry.shared;
 
   useEffect(() => {
     if (!q.trim()) return setOptions([]);
@@ -472,15 +486,21 @@ function MergeForm({ ctx, entry, onCancel }: { ctx: Ctx; entry: EntryDetail; onC
         Merge <strong>{entry.title}</strong> into another entry that's the same {entry.kind}. Its details, relationships and questions move over,
         and this entry goes away. You can undo it from Activity.
       </p>
+      {person && (
+        <label className="small check">
+          <input type="checkbox" checked={keepDetails} onChange={(ev) => setKeepDetails(ev.target.checked)} /> Keep what it says
+          (untick when its details were made up)
+        </label>
+      )}
       <input autoFocus placeholder="The entry to keep" value={q} onChange={(ev) => setQ(ev.target.value)} />
       <ul className="merge-options">
-        {options.map((o) => (
-          <li key={o.id}>
+        {person && (
+          <li>
             <button
               className="secondary"
               onClick={() =>
                 api
-                  .merge(entry.id, o.id)
+                  .merge(entry.id, "me", { keep_details: keepDetails })
                   .then((kept) => {
                     touch();
                     open(kept.id);
@@ -488,7 +508,25 @@ function MergeForm({ ctx, entry, onCancel }: { ctx: Ctx; entry: EntryDetail; onC
                   .catch(onError)
               }
             >
-              Merge into {o.title} <span className="faint small">({o.kind})</span>
+              It's me: merge into You
+            </button>
+          </li>
+        )}
+        {options.map((o) => (
+          <li key={o.id}>
+            <button
+              className="secondary"
+              onClick={() =>
+                api
+                  .merge(entry.id, o.id, { keep_details: keepDetails })
+                  .then((kept) => {
+                    touch();
+                    open(kept.id);
+                  })
+                  .catch(onError)
+              }
+            >
+              Merge into {o.you ? `You (${o.title})` : o.title} <span className="faint small">({o.kind})</span>
             </button>
           </li>
         ))}
@@ -507,11 +545,25 @@ const FIELD_LABELS: Record<string, string> = {
   address: "Address",
   birthday: "Birthday",
   link: "Link",
+  nickname: "Nickname",
+  previous_name: "Previous name",
   other: "Other",
 };
 
 /** The person's contact details, read from Directory when the entry opens (Brain keeps no copy). */
-function ContactCard({ ctx, entryId, name, onOpen }: { ctx: Ctx; entryId: string; name: string; onOpen: (id: string) => void }) {
+function ContactCard({
+  ctx,
+  entryId,
+  name,
+  canEdit,
+  onOpen,
+}: {
+  ctx: Ctx;
+  entryId: string;
+  name: string;
+  canEdit: boolean;
+  onOpen: (id: string) => void;
+}) {
   const [contact, setContact] = useState<LinkedContact | null | undefined>(undefined);
   useEffect(() => {
     ctx.api
@@ -529,6 +581,7 @@ function ContactCard({ ctx, entryId, name, onOpen }: { ctx: Ctx; entryId: string
       ) : (
         <>
           {contact.photo && <img className="contact-face" src={contact.photo} alt={`${contact.name}'s photo`} />}
+          <NameCard ctx={ctx} entryId={entryId} contact={contact} canEdit={canEdit} onSaved={setContact} />
           {contact.fields.length === 0 ? (
             <p className="muted small">No details in Directory yet.</p>
           ) : (
@@ -550,5 +603,100 @@ function ContactCard({ ctx, entryId, name, onOpen }: { ctx: Ctx; entryId: string
         </>
       )}
     </section>
+  );
+}
+
+/** "Not a person": a character, a code name, a milestone. It becomes that kind (or is
+ * forgotten), and the contact Brain added for it leaves Directory. Undoable from Activity. */
+function NotAPerson({ ctx, entry, onDone }: { ctx: Ctx; entry: EntryDetail; onDone: () => void }) {
+  const { api, onError } = ctx;
+  return (
+    <select
+      aria-label={`${entry.title} isn't a person`}
+      className="not-a-person"
+      value=""
+      onChange={(ev) => {
+        const how = ev.target.value;
+        if (!how) return;
+        api
+          .notAPerson(entry.id, how === "forget" ? undefined : how)
+          .then(onDone)
+          .catch(onError);
+      }}
+    >
+      <option value="">Not a person…</option>
+      <option value="character">A fictional character</option>
+      <option value="bot">A bot or account</option>
+      <option value="thing">A thing (a code name, a milestone…)</option>
+      <option value="project">A project</option>
+      <option value="organization">An organization</option>
+      <option value="forget">Nothing to keep: forget it</option>
+    </select>
+  );
+}
+
+/** The person's name in parts, kept on their Directory contact and edited from here too. */
+function NameCard({
+  ctx,
+  entryId,
+  contact,
+  canEdit,
+  onSaved,
+}: {
+  ctx: Ctx;
+  entryId: string;
+  contact: LinkedContact;
+  canEdit: boolean;
+  onSaved: (c: LinkedContact) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<NameParts>(contact.names ?? {});
+  const filled = NAME_PARTS.filter((k) => contact.names?.[k]);
+  const save = () =>
+    ctx.api
+      .contactNames(entryId, { names: draft, name_auto: true })
+      .then((r) => {
+        onSaved(r.contact);
+        setEditing(false);
+        ctx.touch();
+      })
+      .catch(ctx.onError);
+  if (editing)
+    return (
+      <div className="name-parts">
+        {NAME_PARTS.map((k) => (
+          <label key={k} className="small">
+            {NAME_LABELS[k]}
+            <input value={draft[k] ?? ""} onChange={(ev) => setDraft((d) => ({ ...d, [k]: ev.target.value }))} />
+          </label>
+        ))}
+        <div className="row">
+          <button className="primary" onClick={() => void save()}>
+            Save name
+          </button>
+          <button className="link small" onClick={() => setEditing(false)}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  return (
+    <div className="name-parts">
+      {filled.length > 0 && (
+        <dl className="contact-fields">
+          {filled.map((k) => (
+            <div key={k}>
+              <dt className="faint small">{NAME_LABELS[k]}</dt>
+              <dd>{contact.names?.[k]}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {canEdit && (
+        <button className="link small" onClick={() => setEditing(true)}>
+          <Icon name="edit" /> {filled.length ? "Change name parts" : "First, middle and last name…"}
+        </button>
+      )}
+    </div>
   );
 }

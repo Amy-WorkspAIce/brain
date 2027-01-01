@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { KINDS, when, type Duplicate, type Entry, type Scope } from "../api";
+import { KINDS, when, type Duplicate, type Entry, type PersonCheck, type Scope } from "../api";
 import type { Ctx } from "../App";
 import { Badges, KindPicker, ScopePicker } from "./common";
 import { NewEntryForm } from "./NewEntryForm";
@@ -25,9 +25,11 @@ export function ListView({ ctx }: { ctx: Ctx }) {
   const [proposed, setProposed] = useState<Entry[]>([]);
   const [adding, setAdding] = useState(false);
   const [dupes, setDupes] = useState<Duplicate[]>([]);
+  const [checks, setChecks] = useState<PersonCheck[]>([]);
 
   useEffect(() => {
     api.duplicates().then(setDupes).catch(onError);
+    api.reviewPeople().then(setChecks).catch(() => setChecks([]));
   }, [api, changed, onError]);
 
   const merge = (from: string, into: string) => api.merge(from, into).then(touch).catch(onError);
@@ -101,6 +103,45 @@ export function ListView({ ctx }: { ctx: Ctx }) {
           ))}
         </section>
       )}
+      {checks.length > 0 && (
+        <section className="card proposals">
+          <h2>People to check</h2>
+          <p className="muted small">
+            These may not be real people, or may be you under a name Brain made up. Nothing changes until you choose, and each choice can be undone from
+            Activity. Only real people go to Directory.
+          </p>
+          {checks.map((c) => (
+            <div key={c.id} className="proposal">
+              <span>
+                <button className="link" onClick={() => open(c.id)}>
+                  {c.title}
+                </button>{" "}
+                <span className="faint small">{c.why}</span>
+              </span>
+              <span className="actions">
+                {c.suggest === "you" && c.you && (
+                  <button className="secondary" onClick={() => api.merge(c.id, "me", { keep_details: false }).then(touch).catch(onError)}>
+                    It's me: merge into You
+                  </button>
+                )}
+                {c.suggest === "bot" && (
+                  <button className="secondary" onClick={() => api.notAPerson(c.id, "bot").then(touch).catch(onError)}>
+                    It's a bot
+                  </button>
+                )}
+                <button className="secondary" onClick={() => api.notAPerson(c.id, "thing").then(touch).catch(onError)}>
+                  Not a person
+                </button>
+                {c.suggest !== "you" && c.suggest !== "bot" && (
+                  <button className="link" onClick={() => api.realPerson(c.id).then(touch).catch(onError)}>
+                    A real person
+                  </button>
+                )}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
       {dupes.length > 0 && (
         <section className="card proposals">
           <h2>Possible duplicates</h2>
@@ -118,12 +159,16 @@ export function ListView({ ctx }: { ctx: Ctx }) {
                 <span className="faint small">({a.kind})</span>
               </span>
               <span className="actions">
-                <button className="secondary" onClick={() => void merge(a.id, b.id)}>
-                  Keep {b.title}
-                </button>
-                <button className="secondary" onClick={() => void merge(b.id, a.id)}>
-                  Keep {a.title}
-                </button>
+                {!a.you && (
+                  <button className="secondary" onClick={() => void merge(a.id, b.id)}>
+                    {b.you ? "It's me: merge into You" : `Keep ${b.title}`}
+                  </button>
+                )}
+                {!b.you && (
+                  <button className="secondary" onClick={() => void merge(b.id, a.id)}>
+                    {a.you ? "It's me: merge into You" : `Keep ${a.title}`}
+                  </button>
+                )}
                 <select
                   aria-label={`Relate ${a.title} and ${b.title}`}
                   value=""

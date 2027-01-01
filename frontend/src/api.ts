@@ -70,6 +70,7 @@ export type Entry = {
   mine: boolean;
   can_edit: boolean;
   you?: boolean;
+  human?: number | null;
 };
 
 export type Link = {
@@ -91,7 +92,37 @@ export type Link = {
 export type LinkType = { id: string; label: string; reverse: string; builtin: number };
 export type Source = { app: string; item_id: string; label: string | null; open: string | null; read_at: number; gone: boolean };
 export type ContactField = { kind: string; label: string; value: string };
-export type LinkedContact = { id: string; name: string; member: string | null; photo?: string; fields: ContactField[] };
+export type NameParts = Partial<Record<NamePart, string>>;
+export const NAME_PARTS = ["prefix", "given", "middle", "family", "suffix", "phonetic_given", "phonetic_middle", "phonetic_family"] as const;
+export type NamePart = (typeof NAME_PARTS)[number];
+export const NAME_LABELS: Record<NamePart, string> = {
+  prefix: "Prefix",
+  given: "First name",
+  middle: "Middle name",
+  family: "Last name",
+  suffix: "Suffix",
+  phonetic_given: "First name, as said",
+  phonetic_middle: "Middle name, as said",
+  phonetic_family: "Last name, as said",
+};
+export type LinkedContact = {
+  id: string;
+  name: string;
+  member: string | null;
+  photo?: string;
+  fields: ContactField[];
+  names?: NameParts;
+  name_auto?: boolean;
+};
+export type PersonCheck = {
+  id: string;
+  title: string;
+  why: string;
+  suggest: "you" | "bot" | "not_person" | "unconfirmed";
+  source: string;
+  in_directory: boolean;
+  you: string | null;
+};
 export type EntryDetail = Entry & {
   contact: { contact_id: string; name: string; member: string | null } | null;
   links: (Link & { direction: "in" | "out"; other: { id: string; title: string; kind: string } })[];
@@ -101,7 +132,7 @@ export type EntryDetail = Entry & {
 export type GraphSource = { id: string; app: string; item_id: string; label: string; open: string | null; entries: string[] };
 export type Graph = { entries: Entry[]; links: Link[]; types: LinkType[]; sources: GraphSource[] };
 type Brief = { id: string; title: string; kind: string };
-export type Duplicate = { a: Brief; b: Brief };
+export type Duplicate = { a: Brief & { you?: boolean }; b: Brief & { you?: boolean }; why?: string };
 
 export type Question = {
   id: string;
@@ -246,7 +277,13 @@ export class Api {
   settings = () => this.request<AppSettings>("/api/settings");
   saveSettings = (s: { ai_model: string }) => this.send<AppSettings>("/api/settings", "PUT", s);
   analyzeNow = () => this.send<Analysis>("/api/analyze", "POST");
-  merge = (id: string, into: string) => this.send<EntryDetail>(`/api/entries/${id}/merge`, "POST", { into });
+  merge = (id: string, into: string, options: { keep_details?: boolean; also_called?: boolean } = {}) =>
+    this.send<EntryDetail>(`/api/entries/${id}/merge`, "POST", { into, ...options });
+  notAPerson = (id: string, kind?: string) => this.send<{ entry: Entry | null }>(`/api/entries/${id}/not-a-person`, "POST", { kind: kind ?? null });
+  realPerson = (id: string) => this.send<Entry>(`/api/entries/${id}/real-person`, "POST");
+  reviewPeople = () => this.request<PersonCheck[]>("/api/people/review");
+  contactNames = (id: string, body: { names?: NameParts; name?: string; name_auto?: boolean }) =>
+    this.send<{ contact: LinkedContact }>(`/api/entries/${id}/contact`, "PATCH", body);
   forgetEverything = (id: string) =>
     this.send<{ forgot: string; links: number; questions: number; mentions: number }>(`/api/entries/${id}/forget-everything`, "POST");
   duplicates = () => this.request<Duplicate[]>("/api/duplicates");
@@ -275,4 +312,4 @@ export function when(ts: number): string {
   return d.toLocaleDateString();
 }
 
-export const KINDS = ["person", "project", "organization", "place", "event", "fact", "preference", "decision", "howto", "topic", "thing"];
+export const KINDS = ["person", "character", "bot", "project", "organization", "place", "event", "fact", "preference", "decision", "howto", "topic", "thing"];
