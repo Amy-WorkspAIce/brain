@@ -8,3 +8,6 @@ __pycache__/
 .env
 data/
 *.tsbuildinfo
+frontend/e2e/screens/
+frontend/test-results/
+frontend/playwright-report/

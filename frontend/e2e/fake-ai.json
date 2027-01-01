@@ -1,0 +1,9 @@
+{
+  "answers": [
+    {
+      "match": "lives in Lisbon now",
+      "reply": "{\"reply\": \"I'll remember that Sam lives in Lisbon.\", \"ask\": false, \"done\": false, \"changes\": {\"add\": [{\"title\": \"Lisbon\", \"kind\": \"place\", \"details\": \"The capital of Portugal.\"}], \"links\": [{\"from\": \"Sam Rivera\", \"to\": \"Lisbon\", \"type\": \"lives_in\"}]}}"
+    }
+  ],
+  "default": "This is a reply from the test AI."
+}
