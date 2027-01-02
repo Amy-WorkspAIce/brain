@@ -187,7 +187,8 @@ export type SystemInfo = {
   counts: Record<string, number>;
 };
 
-export type MySettings = { auto_analyze: boolean; ask_first: boolean };
+export type MapLayout = "grouped" | "clustered" | "everything";
+export type MySettings = { auto_analyze: boolean; ask_first: boolean; map_layout?: MapLayout };
 export type Analysis = {
   running: boolean;
   last_run: number | null;

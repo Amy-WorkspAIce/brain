@@ -631,6 +631,7 @@ async def undo(request: Request, activity_id: str) -> dict:
 class PersonSettings(BaseModel):
     auto_analyze: bool | None = None
     ask_first: bool | None = None
+    map_layout: Literal["grouped", "clustered", "everything"] | None = None
 
 
 @router.get("/me/settings")

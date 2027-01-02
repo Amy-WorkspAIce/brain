@@ -1,13 +1,48 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Graph, GraphSource, Scope } from "../api";
+import type { Graph, GraphSource, MapLayout, Scope } from "../api";
 import type { Ctx } from "../App";
-import { layout, type LayoutIn, type LayoutOut } from "../layout";
+import { BUBBLE, layout, roomFor, type LayoutIn, type LayoutOut } from "../layout";
 import { appName, openInApp } from "../openInApp";
 import { colorOf, KindPicker, ScopePicker } from "./common";
 import { NewEntryForm } from "./NewEntryForm";
 
-/** Past this many entries, the full map shows one bubble per kind (AMY-154). */
+/** Past this many entries, the Grouped map shows one bubble per kind (AMY-154). */
 const GROUP_OVER = 300;
+
+/** The map's three layouts: one bubble per kind past GROUP_OVER, every entry inside its kind's bubble, or every entry on one free map. */
+const LAYOUTS: { id: MapLayout; label: string; hint: string }[] = [
+  { id: "grouped", label: "Grouped", hint: "One bubble per kind when there are many entries" },
+  { id: "clustered", label: "Clustered", hint: "Every entry, inside its kind's bubble" },
+  { id: "everything", label: "Everything", hint: "Every entry on one map" },
+];
+
+const LAYOUT_KEY = "brain.mapLayout";
+
+/** The layout this person picked: saved in Brain for them, with this device's last choice until that loads. */
+function useMapLayout(ctx: Ctx): [MapLayout, (m: MapLayout) => void] {
+  const { api, onError } = ctx;
+  const [mode, setMode] = useState<MapLayout>(() => {
+    const saved = localStorage.getItem(LAYOUT_KEY);
+    return LAYOUTS.some((l) => l.id === saved) ? (saved as MapLayout) : "grouped";
+  });
+  useEffect(() => {
+    api
+      .mySettings()
+      .then((s) => {
+        if (s.map_layout && LAYOUTS.some((l) => l.id === s.map_layout)) {
+          setMode(s.map_layout);
+          localStorage.setItem(LAYOUT_KEY, s.map_layout);
+        }
+      })
+      .catch(() => undefined);
+  }, [api]);
+  const choose = (m: MapLayout) => {
+    setMode(m);
+    localStorage.setItem(LAYOUT_KEY, m);
+    api.saveMySettings({ map_layout: m }).catch(onError);
+  };
+  return [mode, choose];
+}
 
 type Shown =
   | { type: "entry"; id: string; title: string; kind: string; degree: number; you: boolean }
@@ -32,14 +67,18 @@ function useLayout(job: LayoutIn | null): Map<string, { x: number; y: number }> 
     return () => worker.current?.terminate();
   }, []);
 
+  const lastClustered = useRef<boolean | undefined>(undefined);
+
   useEffect(() => {
     if (!job) return;
     const mine = ++seq.current;
-    const seeded: LayoutIn = { ...job, nodes: job.nodes.map((n) => ({ ...n, ...latest.current.get(n.id) })) };
+    const fresh = lastClustered.current !== undefined && lastClustered.current !== !!job.clustered;
+    lastClustered.current = !!job.clustered;
+    const seeded: LayoutIn = fresh ? job : { ...job, nodes: job.nodes.map((n) => ({ ...n, ...latest.current.get(n.id) })) };
     const apply = (out: LayoutOut) => {
       if (mine !== seq.current) return;
       setPlaced((prev) => {
-        const next = new Map(prev);
+        const next = fresh ? new Map<string, { x: number; y: number }>() : new Map(prev);
         for (const p of out) next.set(p.id, { x: p.x, y: p.y });
         return next;
       });
@@ -73,6 +112,7 @@ export function GraphView({ ctx, selected }: { ctx: Ctx; selected: string | null
   const [adding, setAdding] = useState(false);
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
   const [hover, setHover] = useState<string | null>(null);
+  const [mode, setMode] = useMapLayout(ctx);
   const svg = useRef<SVGSVGElement>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const moved = useRef(false);
@@ -137,7 +177,7 @@ export function GraphView({ ctx, selected }: { ctx: Ctx; selected: string | null
     const entries = focus ? graph.entries.filter((e) => focus.has(e.id)) : graph.entries;
     const ids = new Set(entries.map((e) => e.id));
     const labels = new Map(graph.types.map((t) => [t.id, t.label]));
-    if (!focus && !kind && entries.length > GROUP_OVER) {
+    if (mode === "grouped" && !focus && !kind && entries.length > GROUP_OVER) {
       const byKind = new Map<string, number>();
       for (const e of entries) byKind.set(e.kind, (byKind.get(e.kind) ?? 0) + 1);
       for (const [k, count] of byKind) shown.push({ type: "group", id: `group:${k}`, title: k, kind: k, count });
@@ -171,16 +211,19 @@ export function GraphView({ ctx, selected }: { ctx: Ctx; selected: string | null
       }
     }
     return { shown, edges };
-  }, [graph, focus, kind, files]);
+  }, [graph, focus, kind, files, mode]);
+
+  const clustered = mode === "clustered" && shown.some((s) => s.type === "entry");
 
   const job = useMemo<LayoutIn | null>(() => {
     if (!graph) return null;
     const index = new Map(shown.map((s, i) => [s.id, i]));
     return {
-      nodes: shown.map((s) => ({ id: s.id, pin: s.type === "entry" && s.you })),
+      nodes: shown.map((s) => ({ id: s.id, pin: s.type === "entry" && s.you, group: clustered && s.type === "entry" ? s.kind : undefined })),
       edges: edges.map((e) => [index.get(e.from)!, index.get(e.to)!] as [number, number]).filter(([a, b]) => a !== undefined && b !== undefined),
+      clustered,
     };
-  }, [graph, shown, edges]);
+  }, [graph, shown, edges, clustered]);
   const placed = useLayout(job);
 
   useEffect(() => {
@@ -262,6 +305,39 @@ export function GraphView({ ctx, selected }: { ctx: Ctx; selected: string | null
   const w = rect?.width ?? 800;
   const h = rect?.height ?? 600;
   const maxCount = Math.max(1, ...shown.map((s) => (s.type === "group" ? s.count : 1)));
+  const bubbles = useMemo(() => {
+    if (!clustered) return [];
+    const counts = new Map<string, number>();
+    for (const s of shown) if (s.type === "entry") counts.set(s.kind, (counts.get(s.kind) ?? 0) + 1);
+    return [...counts].flatMap(([k, count]) => {
+      const p = placed.get(`${BUBBLE}${k}`);
+      return p ? [{ kind: k, count, x: p.x, y: p.y, r: roomFor(count) }] : [];
+    });
+  }, [clustered, shown, placed]);
+  const zoomTo = (b: { x: number; y: number; r: number }) => {
+    const k = Math.min(4, Math.max(0.1, Math.min(w, h) / (2.3 * b.r)));
+    setView({ k, x: -b.x * k, y: -b.y * k });
+  };
+  const fitBubbles = () => {
+    if (!bubbles.length) return false;
+    const x0 = Math.min(...bubbles.map((b) => b.x - b.r));
+    const x1 = Math.max(...bubbles.map((b) => b.x + b.r));
+    const y0 = Math.min(...bubbles.map((b) => b.y - b.r - 30));
+    const y1 = Math.max(...bubbles.map((b) => b.y + b.r));
+    const k = Math.min(1.5, Math.max(0.1, 0.95 * Math.min(w / (x1 - x0), h / (y1 - y0))));
+    setView({ k, x: (-(x0 + x1) / 2) * k, y: (-(y0 + y1) / 2) * k });
+    return true;
+  };
+  const kindById = useMemo(() => new Map(shown.flatMap((s) => (s.type === "entry" ? [[s.id, s.kind] as const] : []))), [shown]);
+  const fitted = useRef("");
+  const fitKey = clustered ? `${mode}:${bubbles.map((b) => b.kind).join(",")}` : "";
+  useEffect(() => {
+    if (!fitKey) {
+      fitted.current = "";
+      return;
+    }
+    if (fitted.current !== fitKey && fitBubbles()) fitted.current = fitKey;
+  });
 
   return (
     <div className="graph-page">
@@ -282,10 +358,18 @@ export function GraphView({ ctx, selected }: { ctx: Ctx; selected: string | null
             )}
           </>
         )}
+        <div className="segmented" role="radiogroup" aria-label="Map layout">
+          {LAYOUTS.map((l) => (
+            <label key={l.id} className={mode === l.id ? "on" : ""} title={l.hint}>
+              <input type="radio" name="map-layout" value={l.id} checked={mode === l.id} onChange={() => setMode(l.id)} />
+              {l.label}
+            </label>
+          ))}
+        </div>
         <label className="check">
           <input type="checkbox" checked={files} onChange={(e) => setFiles(e.target.checked)} /> Files
         </label>
-        <button className="secondary" onClick={() => setView({ x: 0, y: 0, k: 1 })}>
+        <button className="secondary" onClick={() => fitBubbles() || setView({ x: 0, y: 0, k: 1 })}>
           Center
         </button>
         <button className="primary" onClick={() => setAdding(true)}>
@@ -326,13 +410,19 @@ export function GraphView({ ctx, selected }: { ctx: Ctx; selected: string | null
           viewBox={`${-w / 2} ${-h / 2} ${w} ${h}`}
         >
           <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+            {bubbles.map((b) => (
+              <circle key={`bubble-${b.kind}`} className="bubble" cx={b.x} cy={b.y} r={b.r} style={{ fill: colorOf(b.kind), stroke: colorOf(b.kind) }} />
+            ))}
             {edges.map((l) => {
               const a = placed.get(l.from);
               const b = placed.get(l.to);
               if (!a || !b) return null;
               const lit = near?.has(l.from) && near.has(l.to);
+              const ka = kindById.get(l.from);
+              const kb = kindById.get(l.to);
+              const across = clustered && !!ka && !!kb && ka !== kb;
               return (
-                <g key={l.id} className={`edge ${l.dashed ? "file-edge" : ""} ${near && !lit ? "dim" : ""}`}>
+                <g key={l.id} className={`edge ${l.dashed ? "file-edge" : ""} ${near && !lit ? "dim" : ""} ${across && !lit ? "across" : ""}`}>
                   <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
                   {l.label && (lit || view.k > 1.6) && (
                     <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2}>
@@ -386,6 +476,27 @@ export function GraphView({ ctx, selected }: { ctx: Ctx; selected: string | null
                 </g>
               );
             })}
+            {bubbles.map((b) => (
+              <g
+                key={`bubble-label-${b.kind}`}
+                className="bubble-label"
+                role="button"
+                tabIndex={0}
+                aria-label={`Zoom to ${b.kind}, ${b.count} ${b.count === 1 ? "entry" : "entries"}`}
+                transform={`translate(${b.x} ${b.y - b.r - 8}) scale(${1 / Math.max(0.5, Math.min(1.5, view.k))})`}
+                onClick={() => !moved.current && zoomTo(b)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    zoomTo(b);
+                  }
+                }}
+              >
+                <text>
+                  {b.kind} · {b.count}
+                </text>
+              </g>
+            ))}
           </g>
         </svg>
       )}

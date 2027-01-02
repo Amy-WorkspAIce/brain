@@ -177,6 +177,23 @@ a.button.disabled { opacity: 0.45; pointer-events: none; }
 .node.group text.group-label { font-weight: 600; fill: var(--ink); }
 .node.group circle { opacity: 0.75; }
 .map-note { margin: 0 0 var(--space-2); }
+.segmented { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); overflow: hidden; }
+.segmented label { position: relative; padding: 4px 10px; font-size: 13px; cursor: pointer; color: var(--ink-muted, var(--ink)); }
+.segmented label + label { border-left: 1px solid var(--line-strong); }
+.segmented label.on { background: var(--line); color: var(--ink); font-weight: 600; }
+.segmented input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.segmented label:focus-within { outline: 2px solid var(--focus); outline-offset: -2px; }
+@media (max-width: 760px) {
+  .toolbar > .segmented { flex: 1 1 100%; }
+  .segmented label { flex: 1; text-align: center; padding: 8px 6px; }
+}
+.bubble { fill-opacity: 0.1; stroke-opacity: 0.6; stroke-width: 1.5; pointer-events: none; }
+.edge.across line { opacity: 0.18; }
+.bubble-label { cursor: pointer; }
+.bubble-label text { font-size: 14px; font-weight: 600; fill: var(--ink); text-anchor: middle; paint-order: stroke; stroke: var(--night-050, var(--night-000)); stroke-width: 4px; }
+.bubble-label:hover text { text-decoration: underline; }
+.bubble-label:focus { outline: none; }
+.bubble-label:focus-visible text { text-decoration: underline; fill: var(--ink); }
 .check { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.85rem; white-space: nowrap; }
 .sources { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
 .notice.warn { flex-wrap: wrap; }

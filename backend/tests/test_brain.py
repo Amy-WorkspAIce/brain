@@ -151,9 +151,17 @@ def test_settings_and_system(client):
     assert client.get("/api/me/settings", headers=sam).json() == {
         "auto_analyze": True,
         "ask_first": False,
+        "map_layout": "grouped",
     }
     r = client.put("/api/me/settings", headers=sam, json={"ask_first": True})
     assert r.json()["ask_first"] is True
+    r = client.put("/api/me/settings", headers=sam, json={"map_layout": "clustered"})
+    assert r.json()["map_layout"] == "clustered" and r.json()["ask_first"] is True
+    assert (
+        client.put("/api/me/settings", headers=sam, json={"map_layout": "spiral"}).status_code
+        == 422
+    )
+    assert client.get("/api/me/settings", headers=sam).json()["map_layout"] == "clustered"
     s = client.get("/api/system", headers=sam).json()
     assert s["me"] == {"username": "sam", "admin": False} and s["accounts"] and not s["admin"]
     assert client.get("/api/settings", headers=sam).status_code == 403

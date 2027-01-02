@@ -46,7 +46,8 @@ SENSITIVE = re.compile(
     r"\b(?:\d[ -]*?){13,19}\b|\bhf_[A-Za-z0-9]{10,}|\bsk-[A-Za-z0-9]{10,}|\bghp_[A-Za-z0-9]{10,})",
     re.I,
 )
-DEFAULTS = {"auto_analyze": True, "ask_first": False}
+DEFAULTS = {"auto_analyze": True, "ask_first": False, "map_layout": "grouped"}
+MAP_LAYOUTS = ("grouped", "clustered", "everything")
 PEOPLE_LINKS = (
     "sibling_of",
     "parent_of",
@@ -2049,9 +2050,14 @@ class Brain:
 
     def save_settings(self, fields: dict) -> dict:
         current_settings = self.settings()
-        for k in DEFAULTS:
-            if fields.get(k) is not None:
-                current_settings[k] = bool(fields[k])
+        for k, default in DEFAULTS.items():
+            value = fields.get(k)
+            if value is None:
+                continue
+            if isinstance(default, bool):
+                current_settings[k] = bool(value)
+            elif k == "map_layout" and value in MAP_LAYOUTS:
+                current_settings[k] = value
         self.db.save_settings(self.me(), current_settings)
         return current_settings
 
