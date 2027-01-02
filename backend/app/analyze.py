@@ -53,7 +53,11 @@ remembering, answer {"entries": [], "links": [], "questions": []}.
 Questions are rare: usually there are none. Ask at most one, and only about a gap in the
 person's own world that only they can fill, whose answer Brain would keep: who someone is to
 them, what one of their projects is for or who is on it, a preference, a missing relationship.
-Name the entry it is about in "about". Never ask what the text itself answers, general
+Name the entry it is about in "about". Never ask about what the person is doing or asking for
+right now ("Are you looking to ...?", "Do you want ...?"), about someone the text only mentions,
+or about characters, bots or code names. Write "why" for the person, in one short sentence
+("Lauren comes up in your notes with no relation yet"), never your own reasoning. Never ask
+what the text itself answers, general
 knowledge, how-to or how something works, definitions, or open questions and decisions that
 belong to a project's team ("Is there a plan to...", "What happens if...", "How does the engine
 ...")."""
@@ -292,9 +296,7 @@ class Analyzer:
         self.status["running"] = True
         read = added = 0
         try:
-            if not self.brain.db.meta("questions_rechecked"):
-                self.status["retired"] = self.brain.recheck_questions()
-                self.brain.db.set_meta("questions_rechecked", "1")
+            self.status["retired"] = self.brain.recheck_questions()
             await self.sync_tasks()
             await self.sync_context()
             self.brain.link_loose()

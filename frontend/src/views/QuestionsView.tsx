@@ -164,6 +164,7 @@ function QuestionCard({
             )}
           </>
         )}
+        {!src && q.from && <> · {q.from}</>}
       </p>
       {q.status === "open" ? (
         <TalkBox ctx={ctx} kind="question" refId={q.id} placeholder="Your answer, in your own words" start={start} onSaved={onDone}>

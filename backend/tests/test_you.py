@@ -114,13 +114,15 @@ def test_gaps_become_questions_and_answers_become_entries(client):
             {"title": "Kim Park", "kind": "person", "details": "Designer"},
         ],
     )
-    asked = client.app.state.brain.ask_gaps(per_brain=10)
+    brain = client.app.state.brain
+    kim = next(e for e in brain.db.rows("SELECT * FROM entries") if e["title"] == "Kim Park")
+    brain.db.update("entries", kim["id"], {"created_at": kim["created_at"] - 9 * 86400})
+    asked = brain.ask_gaps(per_brain=10)
     qs = client.get("/api/questions", headers=sam).json()["questions"]
     texts = {q["text"] for q in qs}
-    assert asked == 4 and texts == {
-        "Tell me about Lauren, your sister?",
-        "Tell me about Fen, your cat?",
-        "Tell me about Scry, your cat?",
+    assert asked == 3 and texts == {
+        "Tell me about your sister Lauren.",
+        "Tell me about your cats, Fen and Scry.",
         "How do you know Kim Park?",
     }
     assert client.app.state.brain.ask_gaps() == 0

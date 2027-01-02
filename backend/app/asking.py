@@ -13,6 +13,7 @@ import re
 MAX_OPEN = 10
 PER_SOURCE = 1
 EXPIRE_DAYS = 30
+SETTLE_DAYS = 3
 SIMILAR = 0.5
 IN_SOURCE = 0.75
 
@@ -47,6 +48,28 @@ GENERAL = [
     )
 ]
 
+MOMENTARY = [
+    re.compile(p, re.I)
+    for p in (
+        r"^(?:are|were) you (?:\S+ )?"
+        r"(?:looking|trying|planning|wanting|hoping|going|meaning|about) to\b",
+        r"^(?:do|did) you (?:want|need|mean|wish|plan) (?:to|me|help|a|an|the)\b",
+        r"^would you like\b",
+        r"^(?:are|were) you asking\b",
+        r"^(?:is|was) (?:this|that|it) (?:for|about|what you)\b",
+        r"^(?:can|could|shall|should) i help\b",
+        r"^do you need (?:help|me|a hand)\b",
+        r"\b(?:right now|at the moment|today|in this chat|just now)\?*$",
+    )
+]
+
+REASONING = re.compile(
+    r"\b(?:the user|this question|the person (?:asks|is asking|wants|said)|helps? (?:to )?clarify|"
+    r"likely refers?|it is unclear|i (?:will|should|need to) ask)\b",
+    re.I,
+)
+FACT_IN_WHY = re.compile(r"“([^”]+)”")
+
 CONTACT_DETAIL = re.compile(
     r"\b(?:e-?mail(?: address)?|phone(?: number)?|mobile(?: number)?|cell(?: number)?|"
     r"(?:home |work |postal |mailing )?address|birthday|date of birth|when (?:was|is) \S+ born|"
@@ -76,6 +99,8 @@ REASONS = {
     "recheck": "It didn't pass the newer rules for questions.",
     "directory": "Contact details live in Directory, not in Brain.",
     "dont_know": "You said you didn't know.",
+    "momentary": "It was about what you were doing right then, not something lasting.",
+    "unconfirmed": "Brain isn't sure they're a real person you know.",
 }
 
 
@@ -117,3 +142,47 @@ def answered_in(text: str, source_text: str) -> bool:
         if len(asked & near) / len(asked) >= IN_SOURCE:
             return True
     return False
+
+
+def momentary(text: str) -> bool:
+    """About what the person was trying to do right then ("Are you looking to add cards to
+    …?"): a chat request, not something Brain would keep."""
+    t = " ".join((text or "").split())
+    return any(p.search(t) for p in MOMENTARY)
+
+
+def plain_why(why: str) -> str:
+    """The reason shown with a question, written for the person. A model's own reasoning
+    ("The user asks about …, this question helps clarify …") is dropped."""
+    why = " ".join((why or "").split())
+    return "" if REASONING.search(why) else why
+
+
+def plural(word: str) -> str:
+    if word.endswith(("s", "sh", "ch", "x")):
+        return word + "es"
+    if word == "child":
+        return "children"
+    return word + "s"
+
+
+def listed(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def about_them(names: list[str], rel: str) -> str:
+    """ "Tell me about your cat Fen." / "Tell me about your cats, Fen and Scry." """
+    if len(names) == 1:
+        return f"Tell me about your {rel} {names[0]}."
+    return f"Tell me about your {plural(rel)}, {listed(names)}."
+
+
+def where_from(q: dict, source: dict | None) -> str:
+    """Where a question came from, in words: its file or chat, the fact it was found in, or
+    what Brain already knew."""
+    if source:
+        return str(source.get("label") or source.get("app") or "")
+    m = FACT_IN_WHY.search(q.get("why") or "")
+    if m:
+        return f"From “{m.group(1)}”"
+    return "From what Brain already knows"

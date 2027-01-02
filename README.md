@@ -21,7 +21,9 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   code. Notes about what the assistant said or what you merely asked are dropped, and kind tags
   left in titles ("Intel Arc Pro B70 (fact):") are taken out.
 - **Questions from gaps** (v0.4, no AI needed): someone or a pet named in a fact about you with
-  no entry of their own ("Tell me about Lauren, your sister?"), and people linked to nothing.
+  no entry of their own ("Tell me about your sister Lauren.", or one question for several:
+  "Tell me about your cats, Fen and Scry."), and real people you confirmed who are linked to
+  nothing, once they've been in Brain a few days.
   Answering makes or fills their entry and links it to you. Chats can leave questions too.
 
 - **Map**: a force-directed graph of people, projects, organizations, places and more; tap a
@@ -59,8 +61,12 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   questions nobody answers in 30 days are skipped. Documents written by a bot or an app teach
   Brain but ask nothing. Each question shows where it came from. **Not for me** skips it and stops
   questions about the same entry and from the same file; **Skip all from…** clears a file's
-  questions; **Stop asking about** mutes a topic. Questions from before 0.7 were checked once
-  against these rules (undo from Activity).
+  questions; **Stop asking about** mutes a topic. Open questions are checked against these
+  rules every learning round (undo from Activity). Since 0.15 (AMY-259): removing, forgetting or
+  merging an entry, or saying it isn't a person, closes its questions (one undo brings them
+  back); no questions about people Brain only read about, bots or characters; a chat request
+  ("Are you looking to add cards to …?") never becomes a question; a model's own reasoning is
+  never shown as the reason.
 - **Activity**: every change by you or Amy, each one undoable.
 - **Settings per person**: *Learn from my work* (on by default) and *Ask before adding* (what
   Amy learns waits for you to keep it).
@@ -159,7 +165,7 @@ All routes need `Authorization: Bearer <key or session>`.
 | POST | `/api/links` | `{from, to, type, details, since, until}`: ids or titles. |
 | PATCH/DELETE | `/api/links/{id}` | Change or remove a relationship. |
 | GET/POST | `/api/link-types` | Relationship types; admins add `{label, reverse}`. |
-| GET | `/api/questions?status=open\|answered\|skipped` | `{questions, muted, muted_sources}`; each question has `source` and, if Brain skipped it, `reason_text`. |
+| GET | `/api/questions?status=open\|answered\|skipped` | `{questions, muted, muted_sources}`; each question has `source`, `from` (where it came from, in words: its file or chat, the fact it was found in, or "From what Brain already knows") and, if Brain skipped it, `reason_text`. |
 | POST | `/api/questions/{id}/answer`, `/skip`, `/skip-source` | `{answer}`; `{mute, not_for_me}`; skip everything from the same file or chat. |
 | POST | `/api/questions/{id}/again` | Take the answer back (or un-skip) and start a talk; returns the talk with `undone` and `kept`. |
 | GET, POST | `/api/talks?kind=question\|entry&ref=…`, `/api/talks` | The open talk about a question or entry; `{kind, ref, text}` says something to Amy → `{messages, proposal: {lines}, status}`. |

@@ -147,6 +147,7 @@ export type Question = {
   source: { app: string; id: string; label?: string; open?: string } | null;
   reason: string | null;
   reason_text: string | null;
+  from?: string;
 };
 
 export type TalkMessage = { role: "you" | "amy"; text: string; at: number; earlier?: boolean };

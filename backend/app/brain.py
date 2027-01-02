@@ -75,6 +75,7 @@ PETS = re.compile(
     r"[^.;]*?\b(?i:named|called)\s+([^.;]+)"
 )
 NAME = re.compile(r"\b[A-Z][a-z]+\b")
+OLD_GAP = re.compile(r"^Tell me about ([A-Z][\w'-]*), your (\w+)\?$")
 NOT_NAMES = {"The", "And", "Or", "But", "With", "Who", "Both"}
 WORD = re.compile(r"[a-z0-9]+")
 QUESTION_STOP = set(
@@ -673,6 +674,7 @@ class Brain:
             "SELECT * FROM links WHERE from_id = ? OR to_id = ?", (entry_id, entry_id)
         )
         sources = self.db.rows("SELECT * FROM entry_sources WHERE entry_id = ?", (entry_id,))
+        questions = self._close_about(entry_id)
         self.db.delete("entries", entry_id)
         verb = "rejected" if e["status"] == "proposed" else "forgot"
         self.log(
@@ -681,8 +683,22 @@ class Brain:
             "entry",
             entry_id,
             f"{verb.capitalize()} “{e['title']}”",
-            before={"entry": e, "links": links, "sources": sources},
+            before={"entry": e, "links": links, "sources": sources, "questions": questions},
         )
+
+    def _close_about(self, entry_id: str, only: str | None = None) -> list[dict]:
+        """Skip the open questions about an entry that is going away (or, with ``only``, the
+        ones whose text names it); returns them as they were, for undo."""
+        rows = self.db.rows(
+            "SELECT * FROM questions WHERE about = ? AND status = 'open'", (entry_id,)
+        )
+        if only is not None:
+            rows = [q for q in rows if only.lower() in (q["text"] or "").lower()]
+        for q in rows:
+            self.db.update(
+                "questions", q["id"], {"status": "skipped", "closed_at": now(), "reason": "gone"}
+            )
+        return rows
 
     def resolve(self, ref: str) -> dict:
         """An entry this person can see, by id or by title (exact, then a unique partial match)."""
@@ -1396,6 +1412,7 @@ class Brain:
             "SELECT * FROM links WHERE from_id = ? OR to_id = ?", (entry_id, entry_id)
         )
         sources = self.db.rows("SELECT * FROM entry_sources WHERE entry_id = ?", (entry_id,))
+        questions = self._close_about(entry_id)
         if new_kind:
             self.db.update(
                 "entries", entry_id, {"kind": new_kind, "human": None, "updated_at": now()}
@@ -1407,6 +1424,7 @@ class Brain:
         self.log(
             e["owner"], "not_person", "entry", entry_id, what,
             before={"entry": e, "link": link, "links": links, "sources": sources,
+                    "questions": questions,
                     "contact_activity": added["id"] if added else None, "todo": todo,
                     "from_directory": from_directory},
         )  # fmt: skip
@@ -1416,6 +1434,7 @@ class Brain:
         e = before["entry"]
         if self.db.entry(e["id"]):
             self.db.update("entries", e["id"], {k: v for k, v in e.items() if k != "id"})
+            self._restore_around({"questions": before.get("questions", [])})
         else:
             self.db.insert("entries", e)
             self._restore_around(before)
@@ -1534,6 +1553,7 @@ class Brain:
             "SELECT * FROM links WHERE from_id = ? OR to_id = ?", (merged_id, merged_id)
         )
         questions = self.db.rows("SELECT * FROM questions WHERE about = ?", (merged_id,))
+        self._close_about(merged_id, only=gone["title"])
         sources = self.db.rows("SELECT * FROM entry_sources WHERE entry_id = ?", (merged_id,))
         keep_links = self.db.rows(
             "SELECT * FROM links WHERE from_id = ? OR to_id = ?", (keep_id, keep_id)
@@ -2070,7 +2090,7 @@ class Brain:
             "text": text,
             "topic": topic,
             "about": about,
-            "why": (why or "").strip()[:300],
+            "why": asking.plain_why(why)[:300],
             "weight": max(0.0, min(float(weight), 10.0)),
             "status": "open",
             "answer": None,
@@ -2116,10 +2136,14 @@ class Brain:
                 and self.is_self_ref(e["title"], owner)
             ):
                 return "not_yours"
+            if e["kind"] == "person" and not e.get("self_of") and not e.get("human"):
+                return "unconfirmed"
         elif not subject:
             return "no_about"
         if asking.general(text):
             return "general"
+        if asking.momentary(text):
+            return "momentary"
         if self.directory_on and asking.contact_detail(text):
             return "directory"
         if source_text and asking.answered_in(text, source_text):
@@ -2289,19 +2313,22 @@ class Brain:
             return self._answer_person(q, subject, answer)
         note = f"{q['text']}\n{answer}"
         kind = kind_of(subject.get("kind"))
-        e = self.find_same(self.me(), str(subject["title"]), kind)
-        if e is None:
-            e = self.add(str(subject["title"]), kind, note, proposed=False)
-        elif answer not in e["details"]:
-            e = self.update(e["id"], {"details": tidy(f"{e['details']}\n\n{note}")})
         you = self.self_entry()
-        if you and subject.get("link") and you["id"] != e["id"]:
-            ends = (e["id"], you["id"]) if subject.get("to_you") else (you["id"], e["id"])
-            try:
-                self.link(*ends, str(subject["link"]))
-            except BrainError:
-                pass
-        return {"answered": True, "entry": e["id"]}
+        made = []
+        for title in [str(subject["title"]), *[str(x) for x in subject.get("also") or []]]:
+            e = self.find_same(self.me(), title, kind)
+            if e is None:
+                e = self.add(title, kind, note, proposed=False)
+            elif answer not in e["details"]:
+                e = self.update(e["id"], {"details": tidy(f"{e['details']}\n\n{note}")})
+            made.append(e["id"])
+            if you and subject.get("link") and you["id"] != e["id"]:
+                ends = (e["id"], you["id"]) if subject.get("to_you") else (you["id"], e["id"])
+                try:
+                    self.link(*ends, str(subject["link"]))
+                except BrainError:
+                    pass
+        return {"answered": True, "entry": made[0], "entries": made}
 
     def _answer_person(self, q: dict, subject: dict, answer: str) -> dict:
         title = str(subject["title"])
@@ -2336,25 +2363,30 @@ class Brain:
             if e["kind"] not in ABOUT_YOU:
                 continue
             text = f"{e['title']}. {e['details']}"
-            found = [(m.group(2), m.group(1).lower()) for m in FAMILY.finditer(text)]
+            found = [(m.group(2), m.group(1).lower(), False) for m in FAMILY.finditer(text)]
             pets = [
-                (name, m.group(1).lower())
+                (name, m.group(1).lower(), True)
                 for m in PETS.finditer(text)
                 for name in NAME.findall(m.group(2))
             ]
-            for name, rel in found + pets:
+            groups: dict[tuple[str, bool], list[str]] = {}
+            for name, rel, pet in found + pets:
                 if name in NOT_NAMES or name.lower() in titles:
                     continue
                 titles.add(name.lower())
-                pet = (name, rel) in pets
+                groups.setdefault((rel, pet), []).append(name)
+            for (rel, pet), names in groups.items():
                 link = "owns" if pet else {"friend": "friend_of", "boss": "manages",
                                            "manager": "manages"}.get(rel, "family_of")  # fmt: skip
                 out.append({
-                    "text": f"Tell me about {name}, your {rel}?",
+                    "text": asking.about_them(names, rel),
                     "topic": "pets" if pet else "family" if link == "family_of" else "people",
-                    "why": f"{name} comes up in “{e['title']}” but has no entry yet.",
+                    "why": f"{asking.listed(names)} {'come' if len(names) > 1 else 'comes'} up "
+                           f"in “{e['title']}” but {'have' if len(names) > 1 else 'has'} no "
+                           "entry yet.",
                     "about": None,
-                    "subject": {"title": name, "kind": "thing" if pet else "person",
+                    "subject": {"title": names[0], "also": names[1:],
+                                "kind": "thing" if pet else "person",
                                 "link": link, "to_you": link == "manages"},
                 })  # fmt: skip
         linked = {
@@ -2362,11 +2394,14 @@ class Brain:
             for r in self.db.rows("SELECT from_id, to_id FROM links WHERE owner = ?", (owner,))
             for i in (r["from_id"], r["to_id"])
         }
+        settled = now() - asking.SETTLE_DAYS * 86400
         for e in rows:
             if (
                 e["kind"] == "person"
+                and e.get("human")
                 and not e.get("self_of")
                 and e["id"] not in linked
+                and (e.get("created_at") or 0) < settled
                 and not self.is_self_ref(e["title"], owner)
             ):
                 out.append({
@@ -2461,6 +2496,7 @@ class Brain:
         retired = 0
         owners = {r["owner"] for r in self.db.rows("SELECT DISTINCT owner FROM questions")}
         for owner in owners:
+            regrouped = self._regroup(owner)
             rows = self.db.rows(
                 "SELECT * FROM questions WHERE owner = ? AND status = 'open' "
                 "ORDER BY weight DESC, created_at ASC",
@@ -2487,6 +2523,7 @@ class Brain:
                                            "reason": "recheck"}
                 )  # fmt: skip
                 gone.append(q["id"])
+            gone += regrouped["skipped"]
             if gone:
                 self.log(
                     owner,
@@ -2495,12 +2532,48 @@ class Brain:
                     owner,
                     f"{len(gone)} question{'s' if len(gone) != 1 else ''} that weren't yours "
                     "to answer (skipped)",
-                    before={"questions": gone},
+                    before={"questions": gone, "texts": regrouped["texts"]},
                 )
                 retired += len(gone)
         return retired
 
+    def _regroup(self, owner: str) -> dict:
+        """Older gap questions asked one name at a time ("Tell me about Scry, your cat?"):
+        one question for all the names found in the same fact, in plainer words."""
+        skipped: list[str] = []
+        texts: dict[str, dict] = {}
+        groups: dict[tuple[str, str], list[dict]] = {}
+        for q in self.db.rows(
+            "SELECT * FROM questions WHERE owner = ? AND status = 'open' AND about IS NULL "
+            "ORDER BY created_at ASC",
+            (owner,),
+        ):
+            m = OLD_GAP.match(q["text"] or "")
+            fact = asking.FACT_IN_WHY.search(q["why"] or "")
+            if not (m and fact and q.get("subject")):
+                continue
+            groups.setdefault((fact.group(1), m.group(2)), []).append(q | {"name": m.group(1)})
+        for (fact, rel), qs in groups.items():
+            names = [q["name"] for q in qs]
+            first = qs[0]
+            subject = json.loads(first["subject"]) | {"title": names[0], "also": names[1:]}
+            texts[first["id"]] = {"text": first["text"], "why": first["why"],
+                                  "subject": first["subject"]}  # fmt: skip
+            self.db.update("questions", first["id"], {
+                "text": asking.about_them(names, rel),
+                "why": f"{asking.listed(names)} {'come' if len(names) > 1 else 'comes'} up in "
+                       f"“{fact}” but {'have' if len(names) > 1 else 'has'} no entry yet.",
+                "subject": json.dumps(subject),
+            })  # fmt: skip
+            for q in qs[1:]:
+                self.db.update("questions", q["id"], {"status": "skipped", "closed_at": now(),
+                                                      "reason": "recheck"})  # fmt: skip
+                skipped.append(q["id"])
+        return {"skipped": skipped, "texts": texts}
+
     def _reopen(self, before: dict) -> None:
+        for qid, old in (before.get("texts") or {}).items():
+            self.db.update("questions", qid, old)
         for qid in before.get("questions", []):
             self.db.run(
                 "UPDATE questions SET status = 'open', closed_at = NULL, reason = NULL "
@@ -2553,4 +2626,5 @@ def shown(q: dict) -> dict:
     out = {k: v for k, v in q.items() if k not in ("source", "subject")}
     out["source"] = json.loads(q["source"]) if q.get("source") else None
     out["reason_text"] = asking.REASONS.get(q.get("reason") or "")
+    out["from"] = asking.where_from(q, out["source"])
     return out
