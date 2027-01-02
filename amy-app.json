@@ -12,6 +12,7 @@
   "mcp": "/mcp",
   "search": "/api/search/items",
   "myday": "/api/my-day",
+  "notifications": "/api/inbox",
   "requires": {
     "ai": {
       "url_env": "AMY_AI_URL",

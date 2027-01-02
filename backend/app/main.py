@@ -11,6 +11,7 @@ from amy_common.ai import AIClient
 from amy_common.backup import apply_pending_restore, backup_router, sqlite_export
 from amy_common.hub_accounts import HubAccounts
 from amy_common.mcp import McpServer
+from amy_common.notify import Courier
 from amy_common.people import People
 from amy_common.search import search_router
 from fastapi import FastAPI, HTTPException
@@ -24,6 +25,7 @@ from app.brain import Brain
 from app.config import Settings, get_settings
 from app.db import Database
 from app.directory_source import DirectoryReader
+from app.inbox import BrainInbox
 from app.meaning import Meaning
 from app.scopes import SCOPES
 from app.security import load_or_create_api_key, require_api_key
@@ -50,11 +52,13 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         worker = asyncio.create_task(app.state.analyzer.run_forever()) if analyze else None
+        asker = asyncio.create_task(app.state.inbox.run()) if analyze else None
         yield
-        if worker:
-            worker.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await worker
+        for task in (worker, asker):
+            if task:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
         await app.state.http.aclose()
 
     apply_pending_restore(settings.data_dir)
@@ -68,6 +72,7 @@ def create_app(
     app.state.http = http or httpx.AsyncClient(timeout=30)
     identity = app.state.people.identity
     app.state.brain = Brain(Database(settings.data_dir / "brain.db"), identity.owner)
+    app.state.inbox = BrainInbox(app.state.brain, settings.data_dir, Courier.from_env(identity))
     app.state.ai = AIClient(settings.ai_url, settings.ai_key, app.state.http, app="Brain")
     directory = settings.directory()
     app.state.brain.directory_on = directory is not None
@@ -102,6 +107,7 @@ def create_app(
     app.include_router(routes.public)
     app.include_router(app.state.people.router(on_deleted=app.state.brain.delete_person))
     app.include_router(routes.router)
+    app.include_router(app.state.inbox.notices.router(require_api_key, app.state.inbox.whoami))
     app.include_router(search_router("Brain", _finder(app), require_api_key, "/api/search/items"))
     app.include_router(app.state.hub_accounts.router(require_api_key))
     app.include_router(routes.mcp)

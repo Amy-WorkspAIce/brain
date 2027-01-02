@@ -177,6 +177,7 @@ All routes need `Authorization: Bearer <key or session>`.
 | GET | `/api/questions?status=open\|answered\|skipped` | `{questions, muted, muted_sources}`; each question has `source`, `from` (where it came from, in words: its file or chat, the fact it was found in, or "From what Brain already knows") and, if Brain skipped it, `reason_text`. |
 | POST | `/api/questions/{id}/answer`, `/skip`, `/skip-source` | `{answer}`; `{mute, not_for_me}`; skip everything from the same file or chat. |
 | POST | `/api/questions/{id}/again` | Take the answer back (or un-skip) and start a talk; returns the talk with `undone` and `kept`. |
+| GET | `/api/inbox` | Home's one inbox for the suite (AMY-261): the five questions Brain most wants answered per person, as notices with Answer (short text) and Skip (`POST /api/inbox/{id}/act`). Answered, skipped or closed anywhere, the notice is done. Low importance, so under the hub they wait for the daily digest unless the person wants them now. |
 | GET, POST | `/api/talks?kind=question\|entry&ref=…`, `/api/talks` | The open talk about a question or entry; `{kind, ref, text}` says something to Amy → `{messages, proposal: {lines}, status}`. |
 | POST | `/api/talks/{id}/save`, `/drop` | Save what Amy proposed (→ `changes`), or stop without saving. |
 | POST, DELETE | `/api/entries/{id}/contact` | Add this person to Directory (or link the matching contact); not a contact: unlink and don't add again. |
