@@ -46,7 +46,7 @@ SENSITIVE = re.compile(
     r"\b(?:\d[ -]*?){13,19}\b|\bhf_[A-Za-z0-9]{10,}|\bsk-[A-Za-z0-9]{10,}|\bghp_[A-Za-z0-9]{10,})",
     re.I,
 )
-DEFAULTS = {"auto_analyze": True, "ask_first": False, "map_layout": "grouped"}
+DEFAULTS = {"auto_analyze": True, "ask_first": False, "map_layout": "grouped", "ask_photos": True}
 MAP_LAYOUTS = ("grouped", "clustered", "everything")
 PEOPLE_LINKS = (
     "sibling_of",
@@ -2163,6 +2163,12 @@ class Brain:
                 continue
             if check:
                 other = json.loads(q["subject"]) if q["subject"] else {}
+                if asking.photo_check(subject):
+                    if other.get("check") in asking.PHOTO_CHECKS and other.get(
+                        "immich_id"
+                    ) == subject.get("immich_id"):
+                        return "duplicate"
+                    continue
                 if other.get("check") == check and fold_title(other.get("title")) == fold_title(
                     (subject or {}).get("title")
                 ):
@@ -2317,6 +2323,8 @@ class Brain:
         a real person with what the document said; no keeps Brain from asking again."""
         if subject.get("check") == "person":
             return self._answer_person(q, subject, answer)
+        if subject.get("check") in ("photo_person", "photo_face"):
+            return self._answer_photo(q, subject, answer)
         note = f"{q['text']}\n{answer}"
         kind = kind_of(subject.get("kind"))
         you = self.self_entry()
@@ -2357,6 +2365,86 @@ class Brain:
                 self.record_source(e["id"], source, str(subject.get("details") or ""))
         else:
             e = self.real_person(e["id"])
+        return {"answered": True, "entry": e["id"]}
+
+    def answer_who(
+        self,
+        qid: str,
+        name: str = "",
+        entry_id: str | None = None,
+        note: str = "",
+        not_known: bool = False,
+    ) -> dict:
+        """Answer "Who is this?" about someone in the person's photos (AMY-279): a name (or
+        someone already in Brain), what they are to you, or that you don't know them."""
+        q = self.question(qid)
+        subject = json.loads(q["subject"]) if q.get("subject") else {}
+        if subject.get("check") not in ("photo_person", "photo_face"):
+            raise BrainError("This question isn't about someone in your photos.")
+        if q["status"] != "open":
+            raise BrainError("This question is already answered.")
+        with recording() as ids:
+            result = self._answer_photo(
+                q, subject, (note or "").strip()[:5000], name=name, entry_id=entry_id,
+                not_known=not_known,
+            )  # fmt: skip
+        self.db.update("questions", qid, {"changes": json.dumps(ids)})
+        return result
+
+    def _answer_photo(
+        self,
+        q: dict,
+        subject: dict,
+        answer: str,
+        name: str = "",
+        entry_id: str | None = None,
+        not_known: bool = False,
+    ) -> dict:
+        """Someone in your photos: they become (or are linked to) a real person in your brain,
+        and their Directory contact is linked to their Immich face once it exists."""
+        said = people.said_yes(answer) if answer else None
+        if not_known or (said is False and not name and not entry_id):
+            self.db.update(
+                "questions", q["id"],
+                {"status": "answered", "answer": answer or "Not someone I know",
+                 "closed_at": now(), "reason": "not_known"},
+            )  # fmt: skip
+            return {"answered": True, "entry": None, "not_known": True}
+        e = None
+        if entry_id:
+            e = self.entry(entry_id, edit=True)
+            if e["kind"] != "person":
+                raise BrainError("Pick a person.")
+        title = " ".join((name or "").split())[:200] or str(subject.get("title") or "")
+        note = "" if said is not None or fold_title(answer) == fold_title(title) else answer
+        if e is None and not title:
+            guess = " ".join(re.split(r"[,.;:!?\n]", answer or "", maxsplit=1)[0].split())
+            if not guess or len(guess.split()) > 5 or said is not None:
+                raise BrainError("Give their name, or pick someone you already told Brain about.")
+            title, note = guess[:200], answer if fold_title(answer) != fold_title(guess) else ""
+        seen = photo_line(subject)
+        details = tidy("\n\n".join(x for x in (seen, note) if x))
+        if e is None:
+            e = self.find_same(self.me(), title, "person")
+        if e is None:
+            e = self.add(title, "person", details, proposed=False, human=True)
+        else:
+            if not e.get("human"):
+                self.real_person(e["id"])
+            e = self.db.entry(e["id"])
+            extra = [x for x in (seen, note) if x and x not in (e["details"] or "")]
+            if extra:
+                self.update(e["id"], {"details": tidy("\n\n".join([e["details"] or "", *extra]))})
+        self.db.update(
+            "questions", q["id"],
+            {"status": "answered", "answer": answer or e["title"], "closed_at": now()},
+        )  # fmt: skip
+        self.db.run(
+            "INSERT INTO photo_people (owner, immich_id, entry_id, linked, at) VALUES "
+            "(?, ?, ?, 0, ?) ON CONFLICT(owner, immich_id) DO UPDATE SET "
+            "entry_id = excluded.entry_id, linked = 0, at = excluded.at",
+            (self.me(), str(subject["immich_id"]), e["id"], now()),
+        )
         return {"answered": True, "entry": e["id"]}
 
     def gaps(self, owner: str) -> list[dict]:
@@ -2517,7 +2605,11 @@ class Brain:
                     owner, q["text"], q["topic"], q["about"], subject, src, skip=q["id"],
                     budget=False,
                 )  # fmt: skip
-                if reason is None and any(asking.similar(k["text"], q["text"]) for k in keep):
+                if (
+                    reason is None
+                    and not asking.photo_check(subject)
+                    and any(asking.similar(k["text"], q["text"]) for k in keep)
+                ):
                     reason = "duplicate"
                 if reason is None and len(keep) >= asking.MAX_OPEN:
                     reason = "budget"
@@ -2628,9 +2720,29 @@ def source_key(source: dict | str) -> str:
 
 
 def shown(q: dict) -> dict:
-    """A question as the API shows it: where it came from, and why Brain skipped it."""
+    """A question as the API shows it: where it came from, and why Brain skipped it. A
+    question about someone or an album in the person's photos says which (AMY-279)."""
     out = {k: v for k, v in q.items() if k not in ("source", "subject")}
     out["source"] = json.loads(q["source"]) if q.get("source") else None
     out["reason_text"] = asking.REASONS.get(q.get("reason") or "")
     out["from"] = asking.where_from(q, out["source"])
+    subject = json.loads(q["subject"]) if q.get("subject") else None
+    if asking.photo_check(subject):
+        out["photo"] = {
+            "kind": {"photo_person": "person", "photo_face": "face"}.get(subject["check"], "album"),
+            "name": subject.get("title") or "",
+            "photos": subject.get("photos") or 0,
+            "albums": [str(a) for a in subject.get("albums") or []][:5],
+            "face": subject["check"] != "photo_album",
+        }
     return out
+
+
+def photo_line(subject: dict) -> str:
+    """ "In 240 of your photos (Lisbon 2024, Christmas 2025)." """
+    n = int(subject.get("photos") or 0)
+    if not n:
+        return ""
+    albums = [str(a) for a in subject.get("albums") or []][:3]
+    where = f" ({', '.join(albums)})" if albums else ""
+    return f"In {n} of your photos{where}."

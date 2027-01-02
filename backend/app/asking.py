@@ -101,7 +101,16 @@ REASONS = {
     "dont_know": "You said you didn't know.",
     "momentary": "It was about what you were doing right then, not something lasting.",
     "unconfirmed": "Brain isn't sure they're a real person you know.",
+    "not_known": "You said you don't know them.",
 }
+
+PHOTO_CHECKS = ("photo_person", "photo_face", "photo_album")
+
+
+def photo_check(subject: dict | None) -> bool:
+    """A question about someone or an album in the person's Immich photos (AMY-279): asked
+    once per Immich person or album, never merged with another by its wording."""
+    return (subject or {}).get("check") in PHOTO_CHECKS
 
 
 def contact_detail(text: str) -> bool:

@@ -207,6 +207,14 @@ CREATE TABLE IF NOT EXISTS not_people (
     at REAL NOT NULL,
     PRIMARY KEY (owner, name)
 );
+CREATE TABLE IF NOT EXISTS photo_people (
+    owner TEXT NOT NULL,
+    immich_id TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    linked INTEGER NOT NULL DEFAULT 0,
+    at REAL NOT NULL,
+    PRIMARY KEY (owner, immich_id)
+);
 CREATE TABLE IF NOT EXISTS entry_vectors (
     entry_id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
     model TEXT NOT NULL,

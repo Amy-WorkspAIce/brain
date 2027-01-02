@@ -24,6 +24,7 @@ from amy_common.identity import SERVICE, Actor, _actor
 
 from app.brain import OWNER, Brain, BrainError, as_amy
 from app.context_source import ContextReader
+from app.photos_source import PhotosReader
 from app.tasks_source import TasksReader
 
 log = logging.getLogger(__name__)
@@ -84,6 +85,7 @@ class Analyzer:
     ):
         self.brain = brain
         self.directory = directory
+        self.photos = PhotosReader(brain, directory) if directory else None
         self.meaning = meaning
         self.settings = settings
         self.ai = ai
@@ -268,6 +270,16 @@ class Analyzer:
             log.warning("Brain couldn't sync with Directory: %s", exc)
             self.status["directory"] = {"error": str(exc)}
 
+    async def sync_photos(self, owners: set[str] | None = None, force: bool = False) -> None:
+        """Ask about people and albums in each person's Immich photos (AMY-279)."""
+        if self.photos is None:
+            return
+        try:
+            self.status["photos"] = await self.photos.round(owners, force) | {"error": None}
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.warning("Brain couldn't read Immich photos: %s", exc)
+            self.status["photos"] = {"error": str(exc)}
+
     async def check_gone(self) -> int:
         """Ask each app about files that fed entries; flag the ones that are gone (404)."""
         flagged = 0
@@ -302,6 +314,7 @@ class Analyzer:
             self.brain.link_loose()
             await self.sync_directory()
             self.status["asked"] = self.brain.ask_gaps()
+            await self.sync_photos()
             await self.check_gone()
             if self.meaning is not None:
                 self.status["indexed"] = await self.meaning.index()

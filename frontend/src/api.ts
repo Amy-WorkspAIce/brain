@@ -148,6 +148,15 @@ export type Question = {
   reason: string | null;
   reason_text: string | null;
   from?: string;
+  photo?: QuestionPhoto;
+};
+
+export type QuestionPhoto = {
+  kind: "person" | "face" | "album";
+  name: string;
+  photos: number;
+  albums: string[];
+  face: boolean;
 };
 
 export type TalkMessage = { role: "you" | "amy"; text: string; at: number; earlier?: boolean };
@@ -188,7 +197,19 @@ export type SystemInfo = {
 };
 
 export type MapLayout = "grouped" | "clustered" | "everything";
-export type MySettings = { auto_analyze: boolean; ask_first: boolean; map_layout?: MapLayout };
+export type PhotosState = {
+  state: "linked" | "not_connected" | "no_directory" | "error" | "unknown";
+  at?: number | null;
+  asked?: number | null;
+  linked?: boolean | null;
+};
+export type MySettings = {
+  auto_analyze: boolean;
+  ask_first: boolean;
+  map_layout?: MapLayout;
+  ask_photos?: boolean;
+  photos?: PhotosState;
+};
 export type Analysis = {
   running: boolean;
   last_run: number | null;
@@ -260,6 +281,9 @@ export class Api {
   answer = (id: string, answer: string) => this.send<{ answered: boolean; entry: string }>(`/api/questions/${id}/answer`, "POST", { answer });
   skip = (id: string, mute = false, notForMe = false) =>
     this.send<{ skipped: boolean; muted: boolean }>(`/api/questions/${id}/skip`, "POST", { mute, not_for_me: notForMe });
+  answerWho = (id: string, who: { name?: string; entry_id?: string; note?: string; not_known?: boolean }) =>
+    this.send<{ answered: boolean; entry: string | null; not_known?: boolean }>(`/api/questions/${id}/who`, "POST", who);
+  questionFace = (id: string) => this.request<{ face: string | null }>(`/api/questions/${id}/face`);
   answerAgain = (id: string) => this.send<Talk & { undone: number; kept: string[] }>(`/api/questions/${id}/again`, "POST");
   currentTalk = (kind: Talk["kind"], ref: string) =>
     this.request<Talk | null>(`/api/talks?${new URLSearchParams({ kind, ref })}`);

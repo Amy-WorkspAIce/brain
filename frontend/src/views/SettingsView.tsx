@@ -49,6 +49,18 @@ export function SettingsView({ ctx, onSignOut }: { ctx: Ctx; onSignOut: () => vo
                 <span className="muted small">What Amy learns waits on the Everything page until you keep it.</span>
               </span>
             </label>
+            <label className="setting">
+              <input
+                type="checkbox"
+                checked={mine.ask_photos ?? true}
+                disabled={mine.photos?.state === "no_directory"}
+                onChange={(e) => void save({ ask_photos: e.target.checked })}
+              />
+              <span>
+                <strong>Ask about people in my photos</strong>
+                <span className="muted small">{photosNote(mine)}</span>
+              </span>
+            </label>
           </>
         )}
         <p className="muted small">
@@ -106,4 +118,13 @@ export function SettingsView({ ctx, onSignOut }: { ctx: Ctx; onSignOut: () => vo
       )}
     </div>
   );
+}
+
+function photosNote(mine: MySettings): string {
+  const state = mine.photos?.state;
+  if (state === "no_directory") return "Would ask about people in your photos with Immich linked in Directory.";
+  if (state === "not_connected")
+    return "Would ask about people in your photos once you connect your Immich in Directory (Settings → Immich).";
+  if (state === "error") return "Brain couldn't read your Immich photos last time; it tries again every few hours.";
+  return "Every few hours Brain looks at the people and albums in your Immich and asks about a few it doesn't know yet. Your photos stay yours: questions and faces are only in your own brain.";
 }

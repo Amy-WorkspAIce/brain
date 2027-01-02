@@ -87,6 +87,15 @@ notes you change, remembers what you tell her in chat, and asks about what's mis
   details. Each brain only reads and changes its owner's contacts and what's public.
   A contact with a photo, or linked to a face in Immich, shows it on the entry; Directory fetches
   the face, so Brain never holds an Immich key.
+- **Questions about the people in your photos** (v0.17, AMY-279): with Immich linked in the
+  Admin Dashboard and connected in Directory, Brain looks at your Immich people and albums every
+  few hours, through Directory as you, and asks about up to three it doesn't know: "Who is Kim?
+  They're in 240 of your photos (Lisbon 2024, Christmas 2025)." with their face, "Who's this?"
+  for a face nobody named that's in many photos, and "What was “Lisbon 2024”?" for a big album.
+  Naming someone (or picking someone already in Brain) makes them a real person; once Directory
+  has their contact, it's linked to that Immich face. Each person or album is asked about once;
+  "Not someone I know" and Skip are final. Questions and faces stay in your own brain. Settings →
+  *Ask about people in my photos* turns it off, and says what it would do without Immich.
 - **Learning from Calendar and Games** (no AI needed): each pass asks every connected app that
   serves `GET /api/brain/context` (with its key and `X-Amy-As: <person>`) what it knows about
   that person's world. Calendar answers with meetings you have with others in the last two weeks

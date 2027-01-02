@@ -452,7 +452,52 @@ class Skip(BaseModel):
 async def answer(request: Request, qid: str, body: Answer) -> dict:
     result = _run(_brain(request).answer, qid, body.answer)
     await _to_directory(request)
+    await _link_photos(request)
     return result
+
+
+class Who(BaseModel):
+    name: str = Field(default="", max_length=200)
+    entry_id: str | None = Field(default=None, max_length=40)
+    note: str = Field(default="", max_length=5000)
+    not_known: bool = False
+
+
+@router.post("/questions/{qid}/who")
+async def answer_who(request: Request, qid: str, body: Who) -> dict:
+    """Who someone in your photos is (AMY-279): a name or someone already in Brain, what
+    they are to you, or that you don't know them."""
+    b = _brain(request)
+    result = _run(b.answer_who, qid, body.name, body.entry_id, body.note, body.not_known)
+    await _to_directory(request)
+    await _link_photos(request)
+    return result
+
+
+@router.get("/questions/{qid}/face")
+async def question_face(request: Request, qid: str) -> dict:
+    """The face a question about someone in your photos is about, read from your Immich
+    through Directory; Brain keeps no copy."""
+    photos = request.app.state.analyzer.photos
+    if photos is None:
+        return {"face": None}
+    try:
+        return {"face": await photos.face(qid)}
+    except BrainError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    except httpx.HTTPError:
+        return {"face": None}
+
+
+async def _link_photos(request: Request) -> None:
+    """Someone just named in a photo question: link their new contact to their face now."""
+    photos = request.app.state.analyzer.photos
+    if photos is None:
+        return
+    try:
+        await photos.link_pending(_brain(request).me())
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        pass
 
 
 @router.post("/questions/{qid}/again")
@@ -631,17 +676,31 @@ async def undo(request: Request, activity_id: str) -> dict:
 class PersonSettings(BaseModel):
     auto_analyze: bool | None = None
     ask_first: bool | None = None
+    ask_photos: bool | None = None
     map_layout: Literal["grouped", "clustered", "everything"] | None = None
+
+
+def _with_photos(request: Request, mine: dict) -> dict:
+    """Settings, and whether Brain can ask about the people in your photos (AMY-279): with
+    Directory and your Immich connected there, or what it would take."""
+    photos = request.app.state.analyzer.photos
+    state = photos.state_of(_brain(request).me()) if photos else {"state": "no_directory"}
+    return mine | {"photos": {k: state.get(k) for k in ("state", "at", "asked", "linked")}}
 
 
 @router.get("/me/settings")
 async def my_settings(request: Request) -> dict:
-    return _brain(request).settings()
+    return _with_photos(request, _brain(request).settings())
 
 
 @router.put("/me/settings")
 async def save_my_settings(request: Request, body: PersonSettings) -> dict:
-    return _brain(request).save_settings(body.model_dump())
+    b = _brain(request)
+    before = b.settings().get("ask_photos", True)
+    mine = b.save_settings(body.model_dump())
+    if mine.get("ask_photos") and not before:
+        await request.app.state.analyzer.sync_photos({b.me()}, force=True)
+    return _with_photos(request, mine)
 
 
 @router.get("/settings", dependencies=[Depends(_admin)])

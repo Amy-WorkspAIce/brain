@@ -152,6 +152,8 @@ def test_settings_and_system(client):
         "auto_analyze": True,
         "ask_first": False,
         "map_layout": "grouped",
+        "ask_photos": True,
+        "photos": {"state": "no_directory", "at": None, "asked": None, "linked": None},
     }
     r = client.put("/api/me/settings", headers=sam, json={"ask_first": True})
     assert r.json()["ask_first"] is True

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { when, type MutedSource, type Question, type Talk } from "../api";
+import { when, type Entry, type MutedSource, type Question, type Talk } from "../api";
 import type { Ctx } from "../App";
 import { Icon } from "@amy-workspaice/suite/icons";
 import { appName, openInApp } from "../openInApp";
@@ -139,8 +139,10 @@ function QuestionCard({
     void openInApp(src.app, src.open ?? "/").then((ok) => {
       if (!ok) onError(new Error(`Open ${appName(src.app)} from Home to find this file.`));
     });
+  const who = q.status === "open" && q.photo && q.photo.kind !== "album";
   return (
     <div className="card question">
+      {q.photo?.face && <Face q={q} ctx={ctx} />}
       <p className="q-text">{q.text}</p>
       <p className="faint small">
         {q.topic && <span className="tag">{q.topic}</span>} {q.why} · {when(q.created_at)}
@@ -166,7 +168,9 @@ function QuestionCard({
         )}
         {!src && q.from && <> · {q.from}</>}
       </p>
-      {q.status === "open" ? (
+      {who ? (
+        <WhoAnswer q={q} ctx={ctx} busy={busy} act={act} />
+      ) : q.status === "open" ? (
         <TalkBox ctx={ctx} kind="question" refId={q.id} placeholder="Your answer, in your own words" start={start} onSaved={onDone}>
           <button className="secondary" type="button" disabled={busy} onClick={() => act(ctx.api.skip(q.id))}>
             Skip
@@ -215,5 +219,101 @@ function QuestionCard({
         </>
       )}
     </div>
+  );
+}
+
+function Face({ q, ctx }: { q: Question; ctx: Ctx }) {
+  const [face, setFace] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    ctx.api
+      .questionFace(q.id)
+      .then((r) => live && setFace(r.face))
+      .catch(() => live && setFace(null));
+    return () => {
+      live = false;
+    };
+  }, [ctx.api, q.id]);
+  if (!face) return null;
+  return (
+    <div className="q-photo">
+      <img className="q-face" src={face} alt={q.photo?.name ? `${q.photo.name}'s face in your photos` : "A face in your photos"} />
+    </div>
+  );
+}
+
+function WhoAnswer({ q, ctx, busy, act }: { q: Question; ctx: Ctx; busy: boolean; act: (p: Promise<unknown>) => void }) {
+  const named = q.photo?.kind === "person";
+  const [name, setName] = useState("");
+  const [note, setNote] = useState("");
+  const [people, setPeople] = useState<Entry[]>([]);
+  useEffect(() => {
+    ctx.api
+      .entries({ kind: "person" })
+      .then(setPeople)
+      .catch(() => setPeople([]));
+  }, [ctx.api]);
+  const listId = `people-${q.id}`;
+  const match = people.find((p) => p.title.trim().toLowerCase() === name.trim().toLowerCase());
+  const ready = named ? !!(note.trim() || match) : !!name.trim();
+  const save = () =>
+    act(
+      ctx.api.answerWho(q.id, {
+        name: match ? "" : name.trim(),
+        entry_id: match?.id,
+        note: note.trim(),
+      }),
+    );
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready && !busy) save();
+      }}
+    >
+      <label className="field">
+        <span className="label">{named ? "Already in Brain as (optional)" : "Their name"}</span>
+        <input
+          list={listId}
+          value={name}
+          placeholder={named ? q.photo?.name : "Name, or someone you already told Brain about"}
+          onChange={(e) => setName(e.target.value)}
+          autoFocus={!named}
+        />
+        <datalist id={listId}>
+          {people.map((p) => (
+            <option key={p.id} value={p.title} />
+          ))}
+        </datalist>
+        {match && <span className="faint small">Links them to {match.title} in your brain.</span>}
+      </label>
+      <label className="field">
+        <span className="label">Who are they to you?{named ? "" : " (optional)"}</span>
+        <textarea rows={2} value={note} placeholder="A friend from climbing, my cousin, a colleague at Acme…" onChange={(e) => setNote(e.target.value)} />
+      </label>
+      <p className="faint small">
+        Saved privately to your brain. Once they're in Directory, their contact is linked to this face, so your photos of them show there.
+      </p>
+      <div className="row">
+        <button type="submit" disabled={busy || !ready}>
+          Save
+        </button>
+        <button className="secondary" type="button" disabled={busy} onClick={() => act(ctx.api.answerWho(q.id, { not_known: true }))}>
+          Not someone I know
+        </button>
+        <button className="link small" type="button" disabled={busy} onClick={() => act(ctx.api.skip(q.id))}>
+          Skip
+        </button>
+        <button
+          className="link small"
+          type="button"
+          disabled={busy}
+          title="Skip it, and stop asking about people in your photos"
+          onClick={() => act(ctx.api.skipSource(q.id))}
+        >
+          Stop asking about my photos
+        </button>
+      </div>
+    </form>
   );
 }
