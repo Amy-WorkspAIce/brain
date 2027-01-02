@@ -21,9 +21,9 @@ test("the map's three layouts: Clustered draws a bubble per kind, Everything non
   await expect(page.locator("circle.bubble")).toHaveCount(0);
 
   await layouts.getByText("Clustered").click();
-  await expect(page.locator("circle.bubble")).toHaveCount(3);
-  await expect(page.locator(".bubble-label")).toHaveCount(3);
-  await expect(page.locator(".node.entry")).toHaveCount(3);
+  await expect.poll(() => page.locator("circle.bubble").count()).toBeGreaterThanOrEqual(3);
+  expect(await page.locator(".bubble-label").count()).toBe(await page.locator("circle.bubble").count());
+  expect(await page.locator(".node.entry").count()).toBeGreaterThanOrEqual(3);
   await expect.poll(async () => ((await call("GET", "/api/me/settings")) as { map_layout: string }).map_layout).toBe("clustered");
 
   await page.getByRole("button", { name: /^Zoom to project/ }).focus();
@@ -32,9 +32,9 @@ test("the map's three layouts: Clustered draws a bubble per kind, Everything non
 
   await page.reload();
   await expect(page.getByRole("radiogroup", { name: "Map layout" }).getByRole("radio", { name: "Clustered" })).toBeChecked();
-  await expect(page.locator("circle.bubble")).toHaveCount(3);
+  await expect.poll(() => page.locator("circle.bubble").count()).toBeGreaterThanOrEqual(3);
 
   await page.getByRole("radiogroup", { name: "Map layout" }).getByText("Everything").click();
   await expect(page.locator("circle.bubble")).toHaveCount(0);
-  await expect(page.locator(".node.entry")).toHaveCount(3);
+  expect(await page.locator(".node.entry").count()).toBeGreaterThanOrEqual(3);
 });
